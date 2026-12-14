@@ -1177,13 +1177,19 @@
   });
 
   // --- BRUSHES UI ---
+  function getCategoryLabel(c) {
+    if (c.id === 'all') return `Semua (${Brushes.getAll().length})`;
+    if (c.id === 'custom') return `Custom (${Brushes.getCustomList().length})`;
+    return c.label;
+  }
+
   function renderBrushCategoryPills() {
     const box = document.getElementById('brush-cat-pills');
     box.innerHTML = '';
     Brushes.categories.forEach(c => {
       const btn = document.createElement('button');
       btn.className = 'bcat-pill' + (state.brushCat === c.id ? ' active' : '');
-      btn.textContent = c.label;
+      btn.textContent = getCategoryLabel(c);
       btn.onclick = () => { state.brushCat = c.id; renderBrushCategoryPills(); renderBrushList(); };
       box.appendChild(btn);
     });
@@ -1193,15 +1199,18 @@
     const list = document.getElementById('brush-list');
     list.innerHTML = '';
     const q = state.brushSearch.trim().toLowerCase();
-    const filtered = Brushes.list.filter(b => {
+    const filtered = Brushes.getAll().filter(b => {
       if (state.brushCat !== 'all' && b.cat !== state.brushCat) return false;
-      if (q && !b.name.toLowerCase().includes(q) && !b.desc.toLowerCase().includes(q)) return false;
+      if (q && !b.name.toLowerCase().includes(q) && !(b.desc || '').toLowerCase().includes(q)) return false;
       return true;
     });
 
     filtered.forEach(b => {
-      const btn = document.createElement('button');
+      const btn = document.createElement('div');
       btn.className = 'brush-item' + (state.brushId === b.id ? ' active' : '');
+      btn.setAttribute('role', 'button');
+      btn.tabIndex = 0;
+
       const cvs = document.createElement('canvas');
       cvs.className = 'brush-preview-canvas';
       cvs.width = 72; cvs.height = 24;
@@ -1209,10 +1218,23 @@
 
       const info = document.createElement('div');
       info.className = 'brush-info';
-      info.innerHTML = `<strong>${b.name}</strong><small>${b.desc}</small>`;
+      info.innerHTML = `<strong>${b.name}</strong><small>${b.desc || ''}</small>`;
 
       btn.appendChild(cvs);
       btn.appendChild(info);
+
+      if (b.isCustom) {
+        const editBtn = document.createElement('button');
+        editBtn.className = 'brush-edit-btn';
+        editBtn.textContent = 'Edit';
+        editBtn.title = 'Edit / Ekspor Custom Brush';
+        editBtn.onclick = e => {
+          e.stopPropagation();
+          openCustomBrushModal(b);
+        };
+        btn.appendChild(editBtn);
+      }
+
       btn.onclick = () => selectBrush(b.id);
       list.appendChild(btn);
     });
@@ -1271,7 +1293,7 @@
     Brushes.categories.forEach(c => {
       const btn = document.createElement('button');
       btn.className = 'bcat-pill' + (qpopBrushCat === c.id ? ' active' : '');
-      btn.textContent = c.label;
+      btn.textContent = getCategoryLabel(c);
       btn.onclick = () => { qpopBrushCat = c.id; renderQuickBrushCats(); renderQuickBrushGrid(); };
       box.appendChild(btn);
     });
@@ -1281,7 +1303,7 @@
     const grid = document.getElementById('qpop-brush-grid');
     if (!grid) return;
     grid.innerHTML = '';
-    const filtered = Brushes.list.filter(b => qpopBrushCat === 'all' || b.cat === qpopBrushCat);
+    const filtered = Brushes.getAll().filter(b => qpopBrushCat === 'all' || b.cat === qpopBrushCat);
     filtered.forEach(b => {
       const card = document.createElement('button');
       card.className = 'qpop-brush-card' + (state.brushId === b.id ? ' active' : '');
@@ -1951,6 +1973,10 @@
       try {
         const data = JSON.parse(ev.target.result);
         await layerManager.deserialize(data);
+        renderBrushCategoryPills();
+        renderBrushList();
+        renderQuickBrushCats();
+        renderQuickBrushGrid();
         initCanvasBuffers();
         refreshLayerUI();
         document.getElementById('modal-canvas').classList.add('hidden');
@@ -2184,6 +2210,446 @@
 
     requestAnimationFrame(tick);
   }
+
+  // --- CUSTOM MULTI-COLOR BRUSH STUDIO & IMPORT ---
+  let cbDraft = null;
+  const cbTestCanvas = document.getElementById('cb-test-canvas');
+  const cbTestCtx = cbTestCanvas.getContext('2d');
+  const cbPadCanvas = document.getElementById('cb-stamp-pad');
+  const cbPadCtx = cbPadCanvas.getContext('2d');
+  let cbPadEraser = false;
+
+  function makeDefaultCustomDraft(src = null) {
+    if (src) return JSON.parse(JSON.stringify(src));
+    return {
+      id: 'custom-' + Date.now(),
+      isCustom: true,
+      name: 'Brush Multi-Warna',
+      cat: 'custom',
+      desc: 'Custom Multi-Warna',
+      engine: 'custom',
+      tipShape: 'round',
+      stampDataUrl: null,
+      stampFullColor: false,
+      colorMode: 'cycle',
+      colors: ['#ff2a85', '#6366f1', '#22d3ee'],
+      useActiveAsFirst: false,
+      defaultSize: 18,
+      spacing: 0.1,
+      hardness: 0.92,
+      alphaMul: 1,
+      pressureSize: 0.45,
+      taperStart: 0.2,
+      taperEnd: 0.25,
+      jitter: 0,
+      sizeJitter: 0,
+      angleJitter: 0,
+      followAngle: true,
+      scatterCount: 1
+    };
+  }
+
+  function renderCbColorsList() {
+    const box = document.getElementById('cb-colors-list');
+    box.innerHTML = '';
+    cbDraft.colors.forEach((hex, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'cb-color-chip';
+      const inp = document.createElement('input');
+      inp.type = 'color';
+      inp.value = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#6366f1';
+      inp.oninput = e => {
+        cbDraft.colors[idx] = e.target.value;
+        drawCbSamplePreview();
+      };
+      chip.appendChild(inp);
+      if (cbDraft.colors.length > 1) {
+        const rm = document.createElement('button');
+        rm.textContent = '✕';
+        rm.title = 'Hapus warna';
+        rm.onclick = () => {
+          cbDraft.colors.splice(idx, 1);
+          renderCbColorsList();
+          drawCbSamplePreview();
+        };
+        chip.appendChild(rm);
+      }
+      box.appendChild(chip);
+    });
+  }
+
+  function drawCbSamplePreview() {
+    cbTestCtx.clearRect(0, 0, cbTestCanvas.width, cbTestCanvas.height);
+    const pts = [];
+    const n = 34;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1);
+      pts.push({
+        x: 34 + t * (cbTestCanvas.width - 68),
+        y: cbTestCanvas.height / 2 + Math.sin(t * Math.PI * 2.4) * 24,
+        p: 0.35 + Math.sin(t * Math.PI) * 0.65
+      });
+    }
+    Brushes.renderStroke(cbTestCtx, {
+      brushId: cbDraft.id,
+      brushOverride: cbDraft,
+      color: state.color,
+      size: cbDraft.defaultSize,
+      opacity: 1,
+      taperStart: cbDraft.taperStart,
+      taperEnd: cbDraft.taperEnd,
+      spacing: cbDraft.spacing,
+      jitter: cbDraft.jitter,
+      hardness: cbDraft.hardness,
+      seed: 123,
+      points: pts
+    });
+  }
+
+  function syncCbFormFromDraft() {
+    document.getElementById('cb-name').value = cbDraft.name || 'Brush Custom';
+    document.querySelectorAll('#cb-tip-grid [data-tip]').forEach(b => {
+      b.classList.toggle('active', b.dataset.tip === cbDraft.tipShape);
+    });
+    document.getElementById('cb-color-mode').value = cbDraft.colorMode || 'cycle';
+    document.getElementById('cb-use-active').checked = !!cbDraft.useActiveAsFirst;
+    document.getElementById('cb-stamp-fullcolor').checked = !!cbDraft.stampFullColor;
+    document.getElementById('cb-fullcolor-row').classList.toggle('hidden', cbDraft.tipShape !== 'image');
+
+    const mapRange = (id, vid, val, suffix = '%') => {
+      document.getElementById(id).value = val;
+      document.getElementById(vid).textContent = val + suffix;
+    };
+    mapRange('cb-size', 'cb-v-size', Math.round(cbDraft.defaultSize || 18), ' px');
+    mapRange('cb-spacing', 'cb-v-spacing', Math.round((cbDraft.spacing ?? 0.1) * 100));
+    mapRange('cb-hard', 'cb-v-hard', Math.round((cbDraft.hardness ?? 0.9) * 100));
+    mapRange('cb-alpha', 'cb-v-alpha', Math.round((cbDraft.alphaMul ?? 1) * 100));
+    mapRange('cb-press', 'cb-v-press', Math.round((cbDraft.pressureSize ?? 0.45) * 100));
+    mapRange('cb-ts', 'cb-v-ts', Math.round((cbDraft.taperStart ?? 0.2) * 100));
+    mapRange('cb-te', 'cb-v-te', Math.round((cbDraft.taperEnd ?? 0.25) * 100));
+    mapRange('cb-jpos', 'cb-v-jpos', Math.round((cbDraft.jitter ?? 0) * 100));
+    mapRange('cb-jsize', 'cb-v-jsize', Math.round((cbDraft.sizeJitter ?? 0) * 100));
+    mapRange('cb-jang', 'cb-v-jang', Math.round((cbDraft.angleJitter ?? 0) * 100));
+    mapRange('cb-count', 'cb-v-count', cbDraft.scatterCount || 1, '');
+    document.getElementById('cb-follow-angle').checked = cbDraft.followAngle !== false;
+
+    renderCbColorsList();
+    drawCbSamplePreview();
+  }
+
+  function openCustomBrushModal(editBrush = null) {
+    closePopovers();
+    const isEdit = !!(editBrush && editBrush.isCustom);
+    cbDraft = makeDefaultCustomDraft(isEdit ? editBrush : null);
+    document.getElementById('cb-modal-title').textContent = isEdit
+      ? `Edit Custom Brush: ${editBrush.name}`
+      : 'Buat Custom Brush (Multi-Warna)';
+    document.getElementById('cb-delete').classList.toggle('hidden', !isEdit);
+    document.getElementById('cb-stamp-pad-box').classList.add('hidden');
+    syncCbFormFromDraft();
+    document.getElementById('modal-custom-brush').classList.remove('hidden');
+  }
+
+  document.getElementById('btn-new-custom-brush').onclick = () => openCustomBrushModal(null);
+  document.getElementById('qpop-btn-new-brush').onclick = () => openCustomBrushModal(null);
+
+  document.getElementById('cb-name').oninput = e => { cbDraft.name = e.target.value; };
+  document.querySelectorAll('#cb-tip-grid [data-tip]').forEach(btn => {
+    btn.onclick = () => {
+      cbDraft.tipShape = btn.dataset.tip;
+      document.querySelectorAll('#cb-tip-grid [data-tip]').forEach(b => b.classList.toggle('active', b === btn));
+      document.getElementById('cb-fullcolor-row').classList.toggle('hidden', cbDraft.tipShape !== 'image');
+      drawCbSamplePreview();
+    };
+  });
+
+  document.getElementById('cb-color-mode').onchange = e => {
+    cbDraft.colorMode = e.target.value;
+    if (cbDraft.colorMode === 'stamp-color') cbDraft.stampFullColor = true;
+    drawCbSamplePreview();
+  };
+  document.getElementById('cb-use-active').onchange = e => { cbDraft.useActiveAsFirst = e.target.checked; drawCbSamplePreview(); };
+  document.getElementById('cb-stamp-fullcolor').onchange = e => { cbDraft.stampFullColor = e.target.checked; drawCbSamplePreview(); };
+  document.getElementById('cb-add-color').onclick = () => {
+    if (cbDraft.colors.length >= 6) return toast('Maksimal 6 warna per brush');
+    const extras = ['#facc15', '#4ade80', '#f97316', '#ec4899', '#22d3ee', '#a855f7'];
+    cbDraft.colors.push(extras[cbDraft.colors.length % extras.length]);
+    renderCbColorsList();
+    drawCbSamplePreview();
+  };
+
+  const bindCbSlider = (id, vid, prop, scale = 1, suffix = '%') => {
+    document.getElementById(id).oninput = e => {
+      const val = +e.target.value;
+      cbDraft[prop] = val * scale;
+      document.getElementById(vid).textContent = val + suffix;
+      drawCbSamplePreview();
+    };
+  };
+  bindCbSlider('cb-size', 'cb-v-size', 'defaultSize', 1, ' px');
+  bindCbSlider('cb-spacing', 'cb-v-spacing', 'spacing', 0.01);
+  bindCbSlider('cb-hard', 'cb-v-hard', 'hardness', 0.01);
+  bindCbSlider('cb-alpha', 'cb-v-alpha', 'alphaMul', 0.01);
+  bindCbSlider('cb-press', 'cb-v-press', 'pressureSize', 0.01);
+  bindCbSlider('cb-ts', 'cb-v-ts', 'taperStart', 0.01);
+  bindCbSlider('cb-te', 'cb-v-te', 'taperEnd', 0.01);
+  bindCbSlider('cb-jpos', 'cb-v-jpos', 'jitter', 0.01);
+  bindCbSlider('cb-jsize', 'cb-v-jsize', 'sizeJitter', 0.01);
+  bindCbSlider('cb-jang', 'cb-v-jang', 'angleJitter', 0.01);
+  bindCbSlider('cb-count', 'cb-v-count', 'scatterCount', 1, '');
+  document.getElementById('cb-follow-angle').onchange = e => { cbDraft.followAngle = e.target.checked; drawCbSamplePreview(); };
+
+  // Live interactive drawing on Test Canvas inside Custom Brush Modal
+  let cbTesting = false;
+  let cbTestPts = [];
+  function cbTestPoint(e) {
+    const r = cbTestCanvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) / r.width) * cbTestCanvas.width,
+      y: ((e.clientY - r.top) / r.height) * cbTestCanvas.height,
+      p: e.pressure > 0 ? e.pressure : 0.7
+    };
+  }
+  cbTestCanvas.addEventListener('pointerdown', e => {
+    cbTesting = true;
+    cbTestCanvas.setPointerCapture(e.pointerId);
+    cbTestPts = [cbTestPoint(e)];
+    cbTestCtx.clearRect(0, 0, cbTestCanvas.width, cbTestCanvas.height);
+  });
+  cbTestCanvas.addEventListener('pointermove', e => {
+    if (!cbTesting) return;
+    cbTestPts.push(cbTestPoint(e));
+    cbTestCtx.clearRect(0, 0, cbTestCanvas.width, cbTestCanvas.height);
+    Brushes.renderStroke(cbTestCtx, {
+      brushId: cbDraft.id,
+      brushOverride: cbDraft,
+      color: state.color,
+      size: cbDraft.defaultSize,
+      opacity: 1,
+      taperStart: cbDraft.taperStart,
+      taperEnd: cbDraft.taperEnd,
+      spacing: cbDraft.spacing,
+      jitter: cbDraft.jitter,
+      hardness: cbDraft.hardness,
+      seed: 123,
+      points: cbTestPts
+    });
+  });
+  cbTestCanvas.addEventListener('pointerup', () => { cbTesting = false; });
+  document.getElementById('cb-clear-test').onclick = drawCbSamplePreview;
+
+  // Mini Stamp Drawing Pad (draw your own multi-color tip!)
+  let cbPadDrawing = false;
+  let cbPadLast = null;
+  document.getElementById('cb-btn-draw-tip').onclick = () => {
+    const box = document.getElementById('cb-stamp-pad-box');
+    box.classList.toggle('hidden');
+  };
+  document.getElementById('cb-pad-eraser').onclick = e => {
+    cbPadEraser = !cbPadEraser;
+    e.target.classList.toggle('active', cbPadEraser);
+  };
+  document.getElementById('cb-pad-clear').onclick = () => cbPadCtx.clearRect(0, 0, cbPadCanvas.width, cbPadCanvas.height);
+
+  function padPos(e) {
+    const r = cbPadCanvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - r.left) / r.width) * cbPadCanvas.width,
+      y: ((e.clientY - r.top) / r.height) * cbPadCanvas.height
+    };
+  }
+  cbPadCanvas.addEventListener('pointerdown', e => {
+    cbPadDrawing = true;
+    cbPadCanvas.setPointerCapture(e.pointerId);
+    cbPadLast = padPos(e);
+    cbPadCtx.save();
+    cbPadCtx.globalCompositeOperation = cbPadEraser ? 'destination-out' : 'source-over';
+    cbPadCtx.fillStyle = document.getElementById('cb-pad-color').value;
+    const rad = +document.getElementById('cb-pad-size').value / 2;
+    cbPadCtx.beginPath(); cbPadCtx.arc(cbPadLast.x, cbPadLast.y, rad, 0, Math.PI * 2); cbPadCtx.fill();
+    cbPadCtx.restore();
+  });
+  cbPadCanvas.addEventListener('pointermove', e => {
+    if (!cbPadDrawing) return;
+    const p = padPos(e);
+    cbPadCtx.save();
+    cbPadCtx.globalCompositeOperation = cbPadEraser ? 'destination-out' : 'source-over';
+    cbPadCtx.strokeStyle = document.getElementById('cb-pad-color').value;
+    cbPadCtx.lineWidth = +document.getElementById('cb-pad-size').value;
+    cbPadCtx.lineCap = 'round';
+    cbPadCtx.beginPath(); cbPadCtx.moveTo(cbPadLast.x, cbPadLast.y); cbPadCtx.lineTo(p.x, p.y); cbPadCtx.stroke();
+    cbPadCtx.restore();
+    cbPadLast = p;
+  });
+  cbPadCanvas.addEventListener('pointerup', () => { cbPadDrawing = false; });
+
+  document.getElementById('cb-pad-apply').onclick = () => {
+    const url = cbPadCanvas.toDataURL('image/png');
+    cbDraft.tipShape = 'image';
+    cbDraft.stampDataUrl = url;
+    cbDraft.stampFullColor = true;
+    cbDraft.colorMode = 'stamp-color';
+    Brushes.warmStampCache(url, drawCbSamplePreview);
+    syncCbFormFromDraft();
+    document.getElementById('cb-stamp-pad-box').classList.add('hidden');
+    toast('Tip gambar kustom diterapkan!');
+  };
+
+  // Upload PNG tip inside Custom Brush Modal
+  document.getElementById('cb-btn-upload-tip').onclick = () => document.getElementById('cb-inp-upload-tip').click();
+  document.getElementById('cb-inp-upload-tip').onchange = async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      cbDraft.tipShape = 'image';
+      cbDraft.stampDataUrl = ev.target.result;
+      cbDraft.stampFullColor = true;
+      cbDraft.colorMode = 'stamp-color';
+      Brushes.warmStampCache(ev.target.result, drawCbSamplePreview);
+      syncCbFormFromDraft();
+      toast('Gambar tip diunggah!');
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  // Grab Tip directly from Active Canvas Layer!
+  document.getElementById('cb-btn-from-layer').onclick = () => {
+    const layer = layerManager.activeLayer;
+    layerManager.ensureStaticCache(layer);
+    const src = layer.cacheCanvas;
+    const ctx = src.getContext('2d');
+    const w = src.width, h = src.height;
+    const d = ctx.getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (d[(y * w + x) * 4 + 3] > 12) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX) return toast('Layer aktif masih kosong!');
+    const bw = maxX - minX + 1, bh = maxY - minY + 1;
+    const side = Math.max(bw, bh);
+    const out = document.createElement('canvas');
+    out.width = 160; out.height = 160;
+    const sc = 148 / side;
+    const dw = bw * sc, dh = bh * sc;
+    out.getContext('2d').drawImage(src, minX, minY, bw, bh, (160 - dw) / 2, (160 - dh) / 2, dw, dh);
+    const url = out.toDataURL('image/png');
+    cbDraft.tipShape = 'image';
+    cbDraft.stampDataUrl = url;
+    cbDraft.stampFullColor = true;
+    cbDraft.colorMode = 'stamp-color';
+    Brushes.warmStampCache(url, drawCbSamplePreview);
+    syncCbFormFromDraft();
+    toast('Gambar di layer dijadikan tip brush!');
+  };
+
+  document.getElementById('cb-save').onclick = () => {
+    const modeLabels = {
+      single: '1 Warna',
+      cycle: 'Gradasi Multi-Warna',
+      parallel: 'Paralel Multi-Warna',
+      outline: 'Inti + Outline',
+      random: 'Acak Multi-Warna',
+      'stamp-color': 'Stempel Multi-Warna'
+    };
+    cbDraft.name = (document.getElementById('cb-name').value || 'Brush Custom').trim();
+    cbDraft.desc = `Custom • ${modeLabels[cbDraft.colorMode] || 'Multi-Warna'} (${cbDraft.colors.length} warna)`;
+    const saved = Brushes.upsertCustomBrush(cbDraft);
+    state.brushCat = 'custom';
+    renderBrushCategoryPills();
+    renderQuickBrushCats();
+    selectBrush(saved.id);
+    document.getElementById('modal-custom-brush').classList.add('hidden');
+    toast(`Brush "${saved.name}" disimpan & aktif!`);
+  };
+
+  document.getElementById('cb-delete').onclick = () => {
+    if (Brushes.deleteCustomBrush(cbDraft.id)) {
+      if (state.brushId === cbDraft.id) selectBrush('felt-pen');
+      renderBrushCategoryPills();
+      renderBrushList();
+      renderQuickBrushCats();
+      renderQuickBrushGrid();
+      document.getElementById('modal-custom-brush').classList.add('hidden');
+      toast('Custom brush dihapus');
+    }
+  };
+
+  document.getElementById('cb-export-one').onclick = () => {
+    const json = Brushes.exportCustomBrush(cbDraft);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(cbDraft.name || 'brush').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ibisbrush.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+    toast('File brush .json diunduh');
+  };
+
+  // --- IMPORT BRUSH MODAL ---
+  function openImportBrushModal() {
+    closePopovers();
+    document.getElementById('modal-import-brush').classList.remove('hidden');
+  }
+  document.getElementById('btn-open-import-brush').onclick = openImportBrushModal;
+  document.getElementById('qpop-btn-import-brush').onclick = openImportBrushModal;
+
+  const impInput = document.getElementById('imp-file-input');
+  const impDrop = document.getElementById('imp-dropzone');
+  document.getElementById('imp-browse-btn').onclick = () => impInput.click();
+
+  async function handleBrushImport(files) {
+    if (!files || !files.length) return;
+    try {
+      const imported = await Brushes.importBrushFiles(files, {
+        extractAlpha: document.getElementById('imp-extract-alpha').checked,
+        fullColor: document.getElementById('imp-full-color').checked
+      });
+      if (imported.length > 0) {
+        state.brushCat = 'custom';
+        qpopBrushCat = 'custom';
+        renderBrushCategoryPills();
+        renderQuickBrushCats();
+        selectBrush(imported[0].id);
+        document.getElementById('modal-import-brush').classList.add('hidden');
+        toast(`Berhasil mengimpor ${imported.length} brush!`);
+      }
+    } catch (err) {
+      toast('Gagal impor: ' + err.message);
+    }
+  }
+
+  impInput.onchange = e => { handleBrushImport(e.target.files); e.target.value = ''; };
+  impDrop.addEventListener('dragover', e => { e.preventDefault(); impDrop.classList.add('dragover'); });
+  impDrop.addEventListener('dragleave', () => impDrop.classList.remove('dragover'));
+  impDrop.addEventListener('drop', e => {
+    e.preventDefault();
+    impDrop.classList.remove('dragover');
+    handleBrushImport(e.dataTransfer.files);
+  });
+
+  document.getElementById('imp-export-all').onclick = () => {
+    const list = Brushes.getCustomList();
+    if (!list.length) return toast('Belum ada custom brush untuk diekspor');
+    const json = Brushes.exportAllCustomBrushes();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ibismotion-custom-brushes-${Date.now()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+    toast(`${list.length} custom brush diekspor!`);
+  };
 
   // --- INIT ---
   function bootstrap() {

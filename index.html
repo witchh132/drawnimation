@@ -220,8 +220,12 @@
         <!-- QUICK POPOVER 1: BRUSH PICKER (FROM BOTTOM BAR) -->
         <div id="quick-pop-brushes" class="bottom-quick-popover hidden">
           <div class="qpop-header">
-            <strong>Pilih Brush Cepat (32 Kuas)</strong>
-            <button class="qpop-close" data-qclose="quick-pop-brushes">✕</button>
+            <strong>Pilih Brush Cepat</strong>
+            <div class="qpop-head-actions">
+              <button id="qpop-btn-new-brush" class="qpop-mini-btn" title="Buat Custom Brush">+ Custom</button>
+              <button id="qpop-btn-import-brush" class="qpop-mini-btn" title="Impor Brush">Impor</button>
+              <button class="qpop-close" data-qclose="quick-pop-brushes">✕</button>
+            </div>
           </div>
           <div class="qpop-cat-row" id="qpop-brush-cats"></div>
           <div class="qpop-brush-grid" id="qpop-brush-grid"></div>
@@ -377,10 +381,14 @@
           </div>
         </div>
 
-        <!-- TAB 2: BRUSHES STUDIO (32 BRUSHES + SETTINGS) -->
+        <!-- TAB 2: BRUSHES STUDIO (32+ BRUSHES + CUSTOM + IMPORT) -->
         <div class="drawer-pane" id="pane-brushes">
+          <div class="brush-action-row">
+            <button id="btn-new-custom-brush" class="btn-primary">+ Buat Custom Brush</button>
+            <button id="btn-open-import-brush" class="btn-secondary">Impor Brush</button>
+          </div>
           <div class="brush-search-bar">
-            <input id="inp-brush-search" type="search" placeholder="Cari brush (Felt, Wobbly, G-Pen, Charcoal...)" />
+            <input id="inp-brush-search" type="search" placeholder="Cari brush (Felt, Custom, Multi...)" />
           </div>
           <div class="brush-cat-pills" id="brush-cat-pills"></div>
           <div class="brush-list" id="brush-list"></div>
@@ -673,6 +681,191 @@
         </div>
         <div class="modal-actions-row">
           <button id="btn-place-text" class="btn-primary">Tempel Teks</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6. Custom Multi-Color Brush Studio Modal -->
+  <div id="modal-custom-brush" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2 id="cb-modal-title">Buat Custom Brush (Multi-Warna)</h2>
+        <button class="modal-close" data-close="modal-custom-brush">✕</button>
+      </div>
+      <div class="modal-body cb-body">
+        <div class="cb-preview-wrap">
+          <div class="cb-preview-head">
+            <span>Area Tes Coretan Langsung</span>
+            <button id="cb-clear-test" class="qpop-mini-btn">Bersihkan Tes</button>
+          </div>
+          <canvas id="cb-test-canvas" width="540" height="96"></canvas>
+        </div>
+
+        <div class="cb-grid-2">
+          <div class="cb-col">
+            <div class="control-row">
+              <label>Nama Brush</label>
+              <input id="cb-name" type="text" class="text-input" value="Brush Custom Baru" maxlength="32" />
+            </div>
+
+            <div class="section-title">1. Bentuk Tip / Stempel</div>
+            <div class="cb-tip-grid" id="cb-tip-grid">
+              <button class="seg-btn active" data-tip="round">Bulat</button>
+              <button class="seg-btn" data-tip="square">Kotak</button>
+              <button class="seg-btn" data-tip="soft">Lembut</button>
+              <button class="seg-btn" data-tip="star">Bintang</button>
+              <button class="seg-btn" data-tip="heart">Hati</button>
+              <button class="seg-btn" data-tip="triangle">Segitiga</button>
+              <button class="seg-btn" data-tip="chisel">Chisel</button>
+              <button class="seg-btn" data-tip="leaf">Daun</button>
+              <button class="seg-btn" data-tip="sparkle">Kilau</button>
+              <button class="seg-btn" data-tip="ring">Cincin</button>
+            </div>
+
+            <div class="cb-stamp-tools">
+              <button id="cb-btn-draw-tip" class="btn-secondary">Gambar Tip Sendiri</button>
+              <button id="cb-btn-upload-tip" class="btn-secondary">Upload PNG</button>
+              <button id="cb-btn-from-layer" class="btn-secondary">Ambil dari Layer</button>
+              <input id="cb-inp-upload-tip" type="file" accept="image/*" class="hidden" />
+            </div>
+
+            <!-- Mini Stamp Drawing Pad (Multi-color tip creator!) -->
+            <div id="cb-stamp-pad-box" class="cb-stamp-pad-box hidden">
+              <div class="cb-stamp-pad-bar">
+                <input id="cb-pad-color" type="color" value="#ff2a85" title="Warna Kuas Tip" />
+                <input id="cb-pad-size" type="range" min="2" max="24" value="8" title="Ukuran Kuas Tip" />
+                <button id="cb-pad-eraser" class="qpop-mini-btn">Hapus</button>
+                <button id="cb-pad-clear" class="qpop-mini-btn">Reset</button>
+                <button id="cb-pad-apply" class="qpop-mini-btn accent">Pakai Tip Ini</button>
+              </div>
+              <canvas id="cb-stamp-pad" width="160" height="160"></canvas>
+            </div>
+
+            <div class="section-title">2. Pengaturan Multi-Warna</div>
+            <div class="control-row">
+              <label>Mode Warna Brush</label>
+              <select id="cb-color-mode" class="text-input">
+                <option value="single">1 Warna Tunggal</option>
+                <option value="cycle" selected>Gradasi Mengalir (Multi-Warna)</option>
+                <option value="parallel">Jalur Paralel (2–6 Garis Sekaligus)</option>
+                <option value="outline">Inti + Outline Otomatis (Stiker)</option>
+                <option value="random">Acak / Confetti (Multi-Warna)</option>
+                <option value="stamp-color">Warna Asli Gambar Stempel</option>
+              </select>
+            </div>
+
+            <div class="cb-colors-wrap">
+              <div class="cb-colors-head">
+                <span>Daftar Warna (Maks 6)</span>
+                <button id="cb-add-color" class="qpop-mini-btn accent">+ Warna</button>
+              </div>
+              <div id="cb-colors-list" class="cb-colors-list"></div>
+              <label class="switch-row">
+                <span>Warna ke-1 ikuti warna aktif di palet</span>
+                <input id="cb-use-active" type="checkbox" />
+              </label>
+              <label class="switch-row" id="cb-fullcolor-row">
+                <span>Simpan warna asli stempel gambar</span>
+                <input id="cb-stamp-fullcolor" type="checkbox" />
+              </label>
+            </div>
+          </div>
+
+          <div class="cb-col">
+            <div class="section-title">3. Dinamika & Tekstur</div>
+            <div class="card-group">
+              <div class="control-row">
+                <label>Ukuran Default <span id="cb-v-size">18 px</span></label>
+                <input id="cb-size" type="range" min="2" max="120" value="18" />
+              </div>
+              <div class="control-row">
+                <label>Jarak / Spacing <span id="cb-v-spacing">10%</span></label>
+                <input id="cb-spacing" type="range" min="3" max="150" value="10" />
+              </div>
+              <div class="control-row">
+                <label>Kekerasan / Hardness <span id="cb-v-hard">92%</span></label>
+                <input id="cb-hard" type="range" min="10" max="100" value="92" />
+              </div>
+              <div class="control-row">
+                <label>Opasitas <span id="cb-v-alpha">100%</span></label>
+                <input id="cb-alpha" type="range" min="10" max="100" value="100" />
+              </div>
+              <div class="control-row">
+                <label>Sensitivitas Tekanan <span id="cb-v-press">45%</span></label>
+                <input id="cb-press" type="range" min="0" max="100" value="45" />
+              </div>
+              <div class="control-row">
+                <label>Taper Awal <span id="cb-v-ts">20%</span></label>
+                <input id="cb-ts" type="range" min="0" max="100" value="20" />
+              </div>
+              <div class="control-row">
+                <label>Taper Akhir <span id="cb-v-te">25%</span></label>
+                <input id="cb-te" type="range" min="0" max="100" value="25" />
+              </div>
+              <div class="control-row">
+                <label>Jitter Posisi <span id="cb-v-jpos">0%</span></label>
+                <input id="cb-jpos" type="range" min="0" max="100" value="0" />
+              </div>
+              <div class="control-row">
+                <label>Jitter Ukuran <span id="cb-v-jsize">0%</span></label>
+                <input id="cb-jsize" type="range" min="0" max="100" value="0" />
+              </div>
+              <div class="control-row">
+                <label>Jitter Sudut <span id="cb-v-jang">0%</span></label>
+                <input id="cb-jang" type="range" min="0" max="100" value="0" />
+              </div>
+              <div class="control-row">
+                <label>Kepadatan Scatter <span id="cb-v-count">1</span></label>
+                <input id="cb-count" type="range" min="1" max="8" value="1" />
+              </div>
+              <label class="switch-row">
+                <span>Putar Tip Mengikuti Arah Garis</span>
+                <input id="cb-follow-angle" type="checkbox" checked />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-actions-row">
+          <button id="cb-export-one" class="btn-secondary">Ekspor Brush (.json)</button>
+          <button id="cb-delete" class="btn-ghost danger-txt hidden">Hapus Brush</button>
+          <button id="cb-save" class="btn-primary">Simpan & Pakai Brush</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. Super Complete Import Brush Modal -->
+  <div id="modal-import-brush" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Impor & Ekspor Paket Brush</h2>
+        <button class="modal-close" data-close="modal-import-brush">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="imp-dropzone" id="imp-dropzone">
+          <strong>Pilih atau Seret File Brush ke Sini</strong>
+          <p>Mendukung: <code>.json</code> (Paket IbisMotion), <code>.png / .jpg / .webp / .svg</code> (Gambar Tip/Stiker), <code>.gbr</code> (GIMP Brush), dan <code>.abr</code> (Photoshop Brush bitmap).</p>
+          <button id="imp-browse-btn" class="btn-primary">Pilih File Brush...</button>
+          <input id="imp-file-input" type="file" multiple accept=".json,.png,.jpg,.jpeg,.webp,.svg,.gbr,.abr" class="hidden" />
+        </div>
+
+        <div class="card-group">
+          <div class="section-title">Opsi untuk Impor Gambar (PNG/JPG/SVG)</div>
+          <label class="switch-row">
+            <span>Ekstrak Latar Putih → Transparan (untuk tekstur hitam-putih)</span>
+            <input id="imp-extract-alpha" type="checkbox" />
+          </label>
+          <label class="switch-row">
+            <span>Pertahankan Warna Asli Multi-Warna (Mode Stiker/Stempel)</span>
+            <input id="imp-full-color" type="checkbox" checked />
+          </label>
+        </div>
+
+        <div class="modal-actions-row" style="justify-content: space-between;">
+          <button id="imp-export-all" class="btn-secondary">Ekspor Semua Custom Brush (.json)</button>
+          <button class="btn-ghost modal-close" data-close="modal-import-brush">Tutup</button>
         </div>
       </div>
     </div>

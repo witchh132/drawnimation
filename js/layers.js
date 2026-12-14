@@ -332,6 +332,7 @@
         height: this.height,
         bgColor: this.bgColor,
         activeIndex: this.activeIndex,
+        customBrushes: STUDIO.Brushes.getCustomList ? STUDIO.Brushes.getCustomList() : [],
         layers: this.layers.map(l => ({
           id: l.id,
           name: l.name,
@@ -348,6 +349,9 @@
     }
 
     async deserialize(data) {
+      if (Array.isArray(data.customBrushes) && STUDIO.Brushes.upsertCustomBrush) {
+        data.customBrushes.forEach(b => STUDIO.Brushes.upsertCustomBrush(b));
+      }
       this.resize(data.width || 1200, data.height || 1200, data.bgColor || '#ffffff');
       this.layers = [];
       for (const item of data.layers) {
