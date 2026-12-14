@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>IbisMotion Studio — Drawing & Live Jiggle Animation</title>
   <link rel="stylesheet" href="styles/main.css" />
 </head>
@@ -123,6 +123,11 @@
         <button id="btn-export" class="icon-btn primary-btn" title="Ekspor PNG / GIF Animasi / Video WebM">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
           <span class="btn-label">Ekspor</span>
+        </button>
+
+        <button id="btn-toggle-drawer" class="icon-btn" title="Buka / Tutup Panel Studio">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          <span class="btn-label">Studio</span>
         </button>
       </div>
     </header>
@@ -264,7 +269,9 @@
             </div>
           </button>
 
-          <div class="slider-group">
+          <div class="bottom-row-break"></div>
+
+          <div class="slider-group slider-size">
             <div class="slider-header">
               <span>Ukuran</span>
               <span id="lbl-size">8 px</span>
@@ -272,7 +279,7 @@
             <input id="inp-size" type="range" min="1" max="200" value="8" />
           </div>
 
-          <div class="slider-group">
+          <div class="slider-group slider-opacity">
             <div class="slider-header">
               <span>Opasitas</span>
               <span id="lbl-opacity">100%</span>
@@ -290,6 +297,8 @@
           </button>
         </div>
       </main>
+
+      <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
 
       <!-- RIGHT DOCKABLE STUDIO PANELS (Brushes / Colors / Layers / Animation) -->
       <aside class="right-drawer" id="right-drawer">
@@ -310,6 +319,7 @@
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/></svg>
             Layers
           </button>
+          <button id="btn-close-drawer" class="drawer-close-btn" title="Tutup Panel">✕</button>
         </div>
 
         <!-- TAB 1: ANIMATION / JIGGLE STUDIO (SIGNATURE FEATURE) -->

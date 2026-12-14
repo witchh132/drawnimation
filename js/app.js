@@ -186,12 +186,16 @@
 
   function fitCanvasToViewport() {
     const rect = viewportEl.getBoundingClientRect();
-    const pad = 48;
-    const scaleX = (rect.width - pad) / layerManager.width;
-    const scaleY = (rect.height - pad - 42) / layerManager.height;
+    const padX = window.innerWidth <= 640 ? 20 : 48;
+    const padTop = window.innerWidth <= 640 ? 18 : 24;
+    const padBottom = window.innerWidth <= 640 ? 114 : 68;
+    const availW = Math.max(80, rect.width - padX);
+    const availH = Math.max(80, rect.height - padTop - padBottom);
+    const scaleX = availW / layerManager.width;
+    const scaleY = availH / layerManager.height;
     state.zoom = Math.max(0.1, Math.min(2.5, Math.min(scaleX, scaleY)));
     state.panX = (rect.width - layerManager.width * state.zoom) / 2;
-    state.panY = (rect.height - layerManager.height * state.zoom - 26) / 2;
+    state.panY = padTop + (availH - layerManager.height * state.zoom) / 2;
     applyViewportTransform();
   }
 
@@ -600,15 +604,67 @@
     }
   }
 
-  // Viewport Pointer Events
+  // Viewport Pointer Events (with 2-finger pinch-zoom & pan for mobile/tablet)
   let spaceHeld = false;
   let altHeld = false;
+  const activeTouches = new Map();
+  let pinchState = null;
+
+  function getPinchMetrics() {
+    const pts = Array.from(activeTouches.values());
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    return {
+      dist: Math.max(10, Math.hypot(dx, dy)),
+      midX: (pts[0].x + pts[1].x) / 2,
+      midY: (pts[0].y + pts[1].y) / 2
+    };
+  }
+
+  function cancelInProgressTool() {
+    if (pointer.liveStrokes) {
+      pointer.liveStrokes = null;
+      pointer.baseStroke = null;
+      if (history.undo.length > 0) {
+        history.undo.pop();
+        updateHistoryButtons();
+      }
+      needsRender = true;
+    }
+    pointer.active = false;
+    pointer.isPanning = false;
+    pointer.lassoPts = [];
+    pointer.shapePreview = null;
+    pointer.smudgeBuf = null;
+    pointer.smudgeLast = null;
+    renderOverlay();
+  }
 
   viewportEl.addEventListener('pointerdown', e => {
     if (e.target.closest('.canvas-top-hud, .bottom-bar, .bottom-quick-popover, .floating-popover')) {
       return;
     }
     closePopovers();
+
+    if (e.pointerType === 'touch') {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouches.size === 2) {
+        cancelInProgressTool();
+        const m = getPinchMetrics();
+        const rect = viewportEl.getBoundingClientRect();
+        pinchState = {
+          dist: m.dist,
+          midX: m.midX - rect.left,
+          midY: m.midY - rect.top,
+          zoom: state.zoom,
+          panX: state.panX,
+          panY: state.panY
+        };
+        return;
+      }
+      if (activeTouches.size > 2) return;
+    }
+
     if (e.button === 1 || spaceHeld || state.tool === 'hand') {
       pointer.active = true;
       pointer.isPanning = true;
@@ -681,8 +737,24 @@
   });
 
   viewportEl.addEventListener('pointermove', e => {
-    updateBrushCursor(e.clientX, e.clientY);
-    if (!pointer.active) return;
+    if (e.pointerType === 'touch' && activeTouches.has(e.pointerId)) {
+      activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinchState && activeTouches.size === 2) {
+        const m = getPinchMetrics();
+        const rect = viewportEl.getBoundingClientRect();
+        const curMidX = m.midX - rect.left;
+        const curMidY = m.midY - rect.top;
+        const newZoom = Math.max(0.1, Math.min(12, pinchState.zoom * (m.dist / pinchState.dist)));
+        const ratio = newZoom / pinchState.zoom;
+        state.zoom = newZoom;
+        state.panX = curMidX - (pinchState.midX - pinchState.panX) * ratio;
+        state.panY = curMidY - (pinchState.midY - pinchState.panY) * ratio;
+        applyViewportTransform();
+        return;
+      }
+    }
+    if (e.pointerType !== 'touch') updateBrushCursor(e.clientX, e.clientY);
+    if (pinchState || !pointer.active) return;
 
     if (pointer.isPanning) {
       state.panX = pointer.panStart.px + (e.clientX - pointer.panStart.x);
@@ -726,7 +798,14 @@
     continueStroke(pt, e);
   });
 
-  viewportEl.addEventListener('pointerup', e => {
+  function handlePointerEnd(e) {
+    if (e.pointerType === 'touch') {
+      activeTouches.delete(e.pointerId);
+      if (pinchState) {
+        if (activeTouches.size < 2) pinchState = null;
+        return;
+      }
+    }
     if (!pointer.active) return;
     pointer.active = false;
     loupeEl.classList.add('hidden');
@@ -806,7 +885,10 @@
     }
 
     endStroke();
-  });
+  }
+
+  viewportEl.addEventListener('pointerup', handlePointerEnd);
+  viewportEl.addEventListener('pointercancel', handlePointerEnd);
 
   viewportEl.addEventListener('pointerleave', () => {
     brushCursorEl.classList.add('hidden');
@@ -1718,11 +1800,30 @@
   };
 
   // --- POPOVERS, DRAWER TABS, & TOPBAR CONTROLS ---
+  function setDrawerOpen(open) {
+    const drawer = document.getElementById('right-drawer');
+    const backdrop = document.getElementById('drawer-backdrop');
+    const btn = document.getElementById('btn-toggle-drawer');
+    drawer.classList.toggle('collapsed', !open);
+    if (btn) btn.classList.toggle('active', open);
+    if (backdrop) {
+      backdrop.classList.toggle('hidden', !(open && window.innerWidth <= 960));
+    }
+    setTimeout(fitCanvasToViewport, 230);
+  }
+
   function switchTab(tabName) {
-    document.getElementById('right-drawer').classList.remove('collapsed');
+    setDrawerOpen(true);
     document.querySelectorAll('.dtab').forEach(t => t.classList.toggle('active', t.dataset.tab === tabName));
     document.querySelectorAll('.drawer-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + tabName));
   }
+
+  document.getElementById('btn-toggle-drawer').onclick = () => {
+    const isCollapsed = document.getElementById('right-drawer').classList.contains('collapsed');
+    setDrawerOpen(isCollapsed);
+  };
+  document.getElementById('btn-close-drawer').onclick = () => setDrawerOpen(false);
+  document.getElementById('drawer-backdrop').onclick = () => setDrawerOpen(false);
 
   document.querySelectorAll('.dtab').forEach(t => t.onclick = () => switchTab(t.dataset.tab));
 
@@ -2086,6 +2187,11 @@
 
   // --- INIT ---
   function bootstrap() {
+    if (window.innerWidth <= 960) {
+      document.getElementById('right-drawer').classList.add('collapsed');
+    } else {
+      document.getElementById('btn-toggle-drawer').classList.add('active');
+    }
     initCanvasBuffers();
     renderBrushCategoryPills();
     renderBrushList();
