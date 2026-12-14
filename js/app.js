@@ -2514,9 +2514,7 @@
     e.target.value = '';
   };
 
-  // Grab Tip directly from Active Canvas Layer!
-  document.getElementById('cb-btn-from-layer').onclick = () => {
-    const layer = layerManager.activeLayer;
+  function extractLayerAsBrushTip(layer, selMask = null) {
     layerManager.ensureStaticCache(layer);
     const src = layer.cacheCanvas;
     const ctx = src.getContext('2d');
@@ -2525,7 +2523,9 @@
     let minX = w, minY = h, maxX = -1, maxY = -1;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (d[(y * w + x) * 4 + 3] > 12) {
+        const pos = y * w + x;
+        if (selMask && !selMask[pos]) continue;
+        if (d[pos * 4 + 3] > 12) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -2533,22 +2533,113 @@
         }
       }
     }
-    if (maxX < minX) return toast('Layer aktif masih kosong!');
+    if (maxX < minX) return null;
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
     const side = Math.max(bw, bh);
     const out = document.createElement('canvas');
     out.width = 160; out.height = 160;
+    const oCtx = out.getContext('2d');
     const sc = 148 / side;
     const dw = bw * sc, dh = bh * sc;
-    out.getContext('2d').drawImage(src, minX, minY, bw, bh, (160 - dw) / 2, (160 - dh) / 2, dw, dh);
-    const url = out.toDataURL('image/png');
+    if (selMask) {
+      const masked = document.createElement('canvas');
+      masked.width = w; masked.height = h;
+      const mCtx = masked.getContext('2d');
+      const mImg = mCtx.createImageData(w, h);
+      for (let i = 0; i < w * h; i++) {
+        if (selMask[i]) {
+          const p = i * 4;
+          mImg.data[p] = d[p]; mImg.data[p + 1] = d[p + 1]; mImg.data[p + 2] = d[p + 2]; mImg.data[p + 3] = d[p + 3];
+        }
+      }
+      mCtx.putImageData(mImg, 0, 0);
+      oCtx.drawImage(masked, minX, minY, bw, bh, (160 - dw) / 2, (160 - dh) / 2, dw, dh);
+    } else {
+      oCtx.drawImage(src, minX, minY, bw, bh, (160 - dw) / 2, (160 - dh) / 2, dw, dh);
+    }
+    return out.toDataURL('image/png');
+  }
+
+  // Grab Tip directly from Active Canvas Layer (or Selection)!
+  document.getElementById('cb-btn-from-layer').onclick = () => {
+    const url = extractLayerAsBrushTip(layerManager.activeLayer, state.selectionMask);
+    if (!url) return toast('Layer / area seleksi masih kosong!');
     cbDraft.tipShape = 'image';
     cbDraft.stampDataUrl = url;
     cbDraft.stampFullColor = true;
     cbDraft.colorMode = 'stamp-color';
     Brushes.warmStampCache(url, drawCbSamplePreview);
     syncCbFormFromDraft();
-    toast('Gambar di layer dijadikan tip brush!');
+    toast(state.selectionMask ? 'Area seleksi dijadikan tip brush!' : 'Gambar di layer dijadikan tip brush!');
+  };
+
+  // Paint-on-Canvas-to-Brush Mode (like ibisPaint)
+  let brushCaptureSession = null;
+
+  function startCanvasBrushCapture(keepDraft = false) {
+    if (brushCaptureSession) return;
+    if (!keepDraft || !cbDraft) cbDraft = makeDefaultCustomDraft(null);
+    document.getElementById('modal-custom-brush').classList.add('hidden');
+    closePopovers();
+    if (window.innerWidth <= 960) setDrawerOpen(false);
+
+    const prevVis = layerManager.layers.map(l => l.visible);
+    const prevIdx = layerManager.activeIndex;
+    layerManager.layers.forEach(l => { l.visible = false; });
+
+    const tipLayer = layerManager.createLayer('Lukis Tip Brush');
+    layerManager.layers.push(tipLayer);
+    layerManager.activeIndex = layerManager.layers.length - 1;
+    brushCaptureSession = { tipLayerId: tipLayer.id, prevVis, prevIdx };
+
+    document.getElementById('brush-capture-hud').classList.remove('hidden');
+    setTool('brush');
+    refreshLayerUI();
+    needsRender = true;
+    toast('Lukis bentuk brush di kanvas, lalu klik "Jadikan Brush"!');
+  }
+
+  function restoreCanvasCaptureSession() {
+    if (!brushCaptureSession) return;
+    const { tipLayerId, prevVis, prevIdx } = brushCaptureSession;
+    const idx = layerManager.layers.findIndex(l => l.id === tipLayerId);
+    if (idx >= 0) layerManager.layers.splice(idx, 1);
+    layerManager.layers.forEach((l, i) => {
+      l.visible = prevVis[i] !== undefined ? prevVis[i] : true;
+    });
+    layerManager.activeIndex = Math.max(0, Math.min(prevIdx, layerManager.layers.length - 1));
+    brushCaptureSession = null;
+    document.getElementById('brush-capture-hud').classList.add('hidden');
+    refreshLayerUI();
+    needsRender = true;
+  }
+
+  document.getElementById('btn-paint-as-brush').onclick = () => startCanvasBrushCapture(false);
+  document.getElementById('cb-btn-paint-canvas').onclick = () => startCanvasBrushCapture(true);
+
+  document.getElementById('bcap-cancel').onclick = () => {
+    restoreCanvasCaptureSession();
+    toast('Mode lukis brush dibatalkan');
+  };
+
+  document.getElementById('bcap-finish').onclick = () => {
+    if (!brushCaptureSession) return;
+    const tipLayer = layerManager.layers.find(l => l.id === brushCaptureSession.tipLayerId);
+    const url = tipLayer ? extractLayerAsBrushTip(tipLayer, null) : null;
+    if (!url) return toast('Kanvas masih kosong! Gambar sesuatu dulu sebelum menekan Jadikan Brush.');
+    restoreCanvasCaptureSession();
+    if (!cbDraft) cbDraft = makeDefaultCustomDraft(null);
+    cbDraft.tipShape = 'image';
+    cbDraft.stampDataUrl = url;
+    cbDraft.stampFullColor = true;
+    cbDraft.colorMode = 'stamp-color';
+    Brushes.warmStampCache(url, drawCbSamplePreview);
+    document.getElementById('cb-modal-title').textContent = 'Custom Brush dari Lukisan Kanvas';
+    document.getElementById('cb-delete').classList.add('hidden');
+    document.getElementById('cb-stamp-pad-box').classList.add('hidden');
+    syncCbFormFromDraft();
+    document.getElementById('modal-custom-brush').classList.remove('hidden');
+    toast('Lukisan berhasil diambil menjadi tip brush!');
   };
 
   document.getElementById('cb-save').onclick = () => {
@@ -2595,13 +2686,266 @@
     toast('File brush .json diunduh');
   };
 
-  // --- IMPORT BRUSH MODAL ---
+  // --- IMPORT BRUSH MODAL (FILE + IBISPAINT QR CODE) ---
+  let qrCamStream = null;
+  let qrScanTimer = null;
+  let qrUploadedImg = null;
+
+  function stopQrCamera() {
+    if (qrScanTimer) { clearInterval(qrScanTimer); qrScanTimer = null; }
+    if (qrCamStream) {
+      qrCamStream.getTracks().forEach(t => t.stop());
+      qrCamStream = null;
+    }
+    document.getElementById('qr-cam-box').classList.add('hidden');
+  }
+
+  function setQrStatus(msg, tone = '') {
+    const box = document.getElementById('qr-status-box');
+    box.textContent = msg;
+    box.className = 'qr-status-box' + (tone ? ' ' + tone : '');
+    box.classList.remove('hidden');
+  }
+
+  function switchImportTab(tabName) {
+    document.querySelectorAll('.imp-tab').forEach(b => b.classList.toggle('active', b.dataset.imptab === tabName));
+    document.getElementById('imp-pane-file').classList.toggle('active', tabName === 'file');
+    document.getElementById('imp-pane-qr').classList.toggle('active', tabName === 'qr');
+    if (tabName !== 'qr') stopQrCamera();
+  }
+  document.querySelectorAll('.imp-tab').forEach(b => {
+    b.onclick = () => switchImportTab(b.dataset.imptab);
+  });
+
   function openImportBrushModal() {
     closePopovers();
+    document.getElementById('qr-status-box').classList.add('hidden');
     document.getElementById('modal-import-brush').classList.remove('hidden');
   }
   document.getElementById('btn-open-import-brush').onclick = openImportBrushModal;
   document.getElementById('qpop-btn-import-brush').onclick = openImportBrushModal;
+  document.querySelectorAll('[data-close="modal-import-brush"]').forEach(btn => {
+    btn.addEventListener('click', stopQrCamera);
+  });
+
+  function processQrPayload(rawText) {
+    const txt = (rawText || '').trim();
+    if (!txt) return setQrStatus('Tempel link/teks QR atau unggah gambar QR terlebih dahulu.', 'warn');
+
+    // 1. Try direct JSON or Base64 JSON (IbisMotion / open JSON brush)
+    try {
+      let jsonStr = txt;
+      if (!txt.startsWith('{') && !txt.startsWith('[') && /^[A-Za-z0-9+/=]+$/.test(txt)) {
+        jsonStr = atob(txt);
+      }
+      if (jsonStr.startsWith('{') || jsonStr.startsWith('[')) {
+        const parsed = JSON.parse(jsonStr);
+        const arr = Array.isArray(parsed) ? parsed : (parsed.brushes || [parsed]);
+        const imported = [];
+        for (const item of arr) {
+          if (item && item.name) {
+            imported.push(Brushes.upsertCustomBrush({
+              ...item,
+              id: 'custom-qr-' + Date.now() + '-' + Math.floor(Math.random() * 999)
+            }));
+          }
+        }
+        if (imported.length > 0) {
+          state.brushCat = 'custom';
+          qpopBrushCat = 'custom';
+          renderBrushCategoryPills();
+          renderQuickBrushCats();
+          selectBrush(imported[0].id);
+          document.getElementById('modal-import-brush').classList.add('hidden');
+          stopQrCamera();
+          toast(`Berhasil mengimpor ${imported.length} brush dari QR!`);
+          return;
+        }
+      }
+    } catch (_) { /* not JSON, try ibisPaint URL parsing */ }
+
+    // 2. Parse ibisPaint URL / ibispaint:// scheme
+    const isIbis = /ibispaint/i.test(txt) || /^https?:\/\//i.test(txt);
+    if (isIbis) {
+      let name = 'Brush ibisPaint QR';
+      let size = 16;
+      let spacing = 0.1;
+      let opacity = 1;
+      let jitter = 0;
+      let colors = ['#111111'];
+
+      try {
+        const urlObj = new URL(txt.replace(/^ibispaint:\/\//i, 'https://ibispaint.local/'));
+        const p = urlObj.searchParams;
+        if (p.get('name') || p.get('title') || p.get('brushName')) {
+          name = (p.get('name') || p.get('title') || p.get('brushName')).slice(0, 28);
+        }
+        if (p.get('size') || p.get('thickness')) size = Math.max(2, Math.min(120, +(p.get('size') || p.get('thickness')) || 16));
+        if (p.get('spacing')) spacing = Math.max(0.03, Math.min(1.5, +p.get('spacing') / 100 || 0.1));
+        if (p.get('opacity')) opacity = Math.max(0.1, Math.min(1, +p.get('opacity') / 100 || 1));
+        if (p.get('jitter')) jitter = Math.max(0, Math.min(1, +p.get('jitter') / 100 || 0));
+        if (p.get('colors')) {
+          const cols = p.get('colors').split(',').filter(c => /^#[0-9a-fA-F]{6}$/.test(c.trim()));
+          if (cols.length) colors = cols;
+        }
+      } catch (_) {}
+
+      const draft = makeDefaultCustomDraft({
+        id: 'custom-ibisqr-' + Date.now(),
+        isCustom: true,
+        name,
+        cat: 'custom',
+        desc: 'Diadaptasi dari QR ibisPaint',
+        engine: 'custom',
+        tipShape: 'round',
+        colorMode: colors.length > 1 ? 'cycle' : 'single',
+        colors,
+        useActiveAsFirst: colors.length === 1,
+        defaultSize: size,
+        spacing,
+        hardness: 0.9,
+        alphaMul: opacity,
+        pressureSize: 0.55,
+        taperStart: 0.3,
+        taperEnd: 0.35,
+        jitter,
+        sizeJitter: 0,
+        angleJitter: 0,
+        followAngle: true,
+        scatterCount: 1
+      });
+
+      setQrStatus(
+        'QR ibisPaint terbaca! Catatan: data biner/server internal ibisPaint bersifat proprietary & tidak bisa diunduh langsung dari browser. Pengaturan yang terbaca sudah dimasukkan ke Custom Brush Studio — Anda bisa langsung menyesuaikan atau klik "Lukis di Kanvas" / "Ambil Gambar Tip dari Kartu".',
+        'warn'
+      );
+      stopQrCamera();
+      document.getElementById('modal-import-brush').classList.add('hidden');
+      openCustomBrushModal(draft);
+      toast('Parameter QR dibuka di Custom Brush Studio');
+      return;
+    }
+
+    setQrStatus('Format teks QR tidak dikenali sebagai data brush ibisPaint atau JSON IbisMotion.', 'warn');
+  }
+
+  async function scanQrFromImageElement(imgEl) {
+    if ('BarcodeDetector' in global) {
+      try {
+        const detector = new global.BarcodeDetector({ formats: ['qr_code'] });
+        const codes = await detector.detect(imgEl);
+        if (codes && codes.length > 0 && codes[0].rawValue) {
+          document.getElementById('qr-raw-text').value = codes[0].rawValue;
+          setQrStatus('QR Code berhasil dipindai: ' + codes[0].rawValue.slice(0, 90), 'ok');
+          processQrPayload(codes[0].rawValue);
+          return;
+        }
+        setQrStatus('QR Code tidak terdeteksi di gambar ini. Anda dapat menempel hasil scan QR secara manual di bawah, atau klik "Ambil Gambar Tip dari Kartu".', 'warn');
+      } catch (err) {
+        setQrStatus('Gagal memindai QR: ' + err.message, 'warn');
+      }
+    } else {
+      setQrStatus('Browser desktop ini belum mendukung API BarcodeDetector bawaan. Scan QR dengan HP/Google Lens lalu tempel link/teksnya di kotak di bawah, atau klik "Ambil Gambar Tip dari Kartu".', 'warn');
+    }
+  }
+
+  document.getElementById('qr-browse-btn').onclick = () => document.getElementById('qr-file-input').click();
+  document.getElementById('qr-file-input').onchange = e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        qrUploadedImg = img;
+        document.getElementById('qr-use-card-tip').classList.remove('hidden');
+        scanQrFromImageElement(img);
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  document.getElementById('qr-use-card-tip').onclick = () => {
+    if (!qrUploadedImg) return;
+    // Extract central / preview portion or full card into custom brush studio so user can use/clean it
+    const maxD = 160;
+    const sc = Math.min(1, maxD / Math.max(qrUploadedImg.width, qrUploadedImg.height));
+    const w = Math.max(16, Math.round(qrUploadedImg.width * sc));
+    const h = Math.max(16, Math.round(qrUploadedImg.height * sc));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(qrUploadedImg, 0, 0, w, h);
+    const idata = ctx.getImageData(0, 0, w, h);
+    const d = idata.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const alpha = Math.max(0, Math.min(255, Math.round((255 - lum) * 1.3)));
+      d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = alpha;
+    }
+    ctx.putImageData(idata, 0, 0);
+    const draft = makeDefaultCustomDraft({
+      id: 'custom-card-' + Date.now(),
+      isCustom: true,
+      name: 'Brush Kartu ibisPaint',
+      cat: 'custom',
+      desc: 'Tip diekstrak dari gambar kartu',
+      engine: 'custom',
+      tipShape: 'image',
+      stampDataUrl: c.toDataURL('image/png'),
+      stampFullColor: false,
+      colorMode: 'single',
+      colors: ['#111111'],
+      useActiveAsFirst: true,
+      defaultSize: 28,
+      spacing: 0.16,
+      hardness: 0.9,
+      alphaMul: 1,
+      pressureSize: 0.45,
+      taperStart: 0.1,
+      taperEnd: 0.1,
+      jitter: 0,
+      sizeJitter: 0,
+      angleJitter: 0,
+      followAngle: false,
+      scatterCount: 1
+    });
+    document.getElementById('modal-import-brush').classList.add('hidden');
+    openCustomBrushModal(draft);
+  };
+
+  document.getElementById('qr-cam-btn').onclick = async () => {
+    if (!('BarcodeDetector' in global)) {
+      return setQrStatus('Scan kamera otomatis memerlukan browser dengan BarcodeDetector (Chrome Android / Chromium). Anda dapat tempel hasil scan QR di kotak bawah.', 'warn');
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      return setQrStatus('Kamera tidak tersedia di perangkat/browser ini.', 'warn');
+    }
+    try {
+      qrCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      const video = document.getElementById('qr-video');
+      video.srcObject = qrCamStream;
+      document.getElementById('qr-cam-box').classList.remove('hidden');
+      const detector = new global.BarcodeDetector({ formats: ['qr_code'] });
+      qrScanTimer = setInterval(async () => {
+        if (video.readyState < 2) return;
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length > 0 && codes[0].rawValue) {
+            document.getElementById('qr-raw-text').value = codes[0].rawValue;
+            stopQrCamera();
+            processQrPayload(codes[0].rawValue);
+          }
+        } catch (_) {}
+      }, 280);
+    } catch (err) {
+      setQrStatus('Izin kamera ditolak / gagal: ' + err.message, 'warn');
+    }
+  };
+  document.getElementById('qr-cam-stop').onclick = stopQrCamera;
+  document.getElementById('qr-parse-btn').onclick = () => processQrPayload(document.getElementById('qr-raw-text').value);
 
   const impInput = document.getElementById('imp-file-input');
   const impDrop = document.getElementById('imp-dropzone');
