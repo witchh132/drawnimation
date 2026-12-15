@@ -17,8 +17,21 @@
     refCanvas.height = h;
     const refCtx = refCanvas.getContext('2d');
 
-    if (opts.referAll) {
+    const referMode = opts.referMode || (opts.referAll ? 'all' : 'active');
+    if (referMode === 'all') {
       layerManager.composite(refCtx, { enabled: false }, null, true);
+    } else if (referMode === 'above') {
+      const startIdx = Math.max(0, layerManager.layers.indexOf(activeLayer));
+      for (let li = startIdx; li < layerManager.layers.length; li++) {
+        const l = layerManager.layers[li];
+        if (!l.visible) continue;
+        layerManager.ensureStaticCache(l);
+        refCtx.save();
+        refCtx.globalAlpha = l.opacity;
+        refCtx.globalCompositeOperation = l.blendMode || 'source-over';
+        refCtx.drawImage(l.cacheCanvas, 0, 0);
+        refCtx.restore();
+      }
     } else {
       layerManager.ensureStaticCache(activeLayer);
       refCtx.drawImage(activeLayer.cacheCanvas, 0, 0);
@@ -29,8 +42,7 @@
     const sr = refData[idx0], sg = refData[idx0 + 1], sb = refData[idx0 + 2], sa = refData[idx0 + 3];
 
     const rgb = STUDIO.Brushes.hexToRgb(fillHex);
-    const tol = (opts.tolerance ?? 32) * 2.55;
-    const tolSq = tol * tol * 4;
+    const tol = Math.max(1, (opts.tolerance ?? 18) * 1.35);
 
     const visited = new Uint8Array(w * h);
     const mask = new Uint8Array(w * h);
@@ -39,11 +51,13 @@
     function matches(pos) {
       if (sel && !sel[pos]) return false;
       const i = pos * 4;
-      const dr = refData[i] - sr;
-      const dg = refData[i + 1] - sg;
-      const db = refData[i + 2] - sb;
-      const da = refData[i + 3] - sa;
-      return (dr * dr + dg * dg + db * db + da * da) <= tolSq;
+      const dr = Math.abs(refData[i] - sr);
+      const dg = Math.abs(refData[i + 1] - sg);
+      const db = Math.abs(refData[i + 2] - sb);
+      const da = Math.abs(refData[i + 3] - sa);
+      // Detect transparent vs colored boundaries strictly, and check per-channel color difference
+      if ((sa < 12 && refData[i + 3] > 32) || (sa > 32 && refData[i + 3] < 12)) return false;
+      return dr <= tol && dg <= tol && db <= tol && da <= tol * 1.4;
     }
 
     if (!matches(sy * w + sx)) return false;

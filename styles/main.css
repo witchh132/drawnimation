@@ -75,6 +75,20 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .icon-btn:hover:not(:disabled) { background: var(--bg-hover); }
 .icon-btn.active { background: rgba(99, 102, 241, 0.24); color: #a5b4fc; outline: 1px solid rgba(99,102,241,0.5); }
+.icon-btn.history-btn {
+  min-width: 44px;
+  height: 36px;
+  padding: 0 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+}
+.icon-btn.history-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+}
+.rot-preset-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.pop-hint { font-size: 10.5px; color: var(--text-muted); line-height: 1.35; }
 .icon-btn.accent-subtle { background: rgba(99, 102, 241, 0.14); color: #c7d2fe; }
 .icon-btn.primary-btn {
   background: linear-gradient(135deg, var(--accent), #4f46e5);
@@ -350,7 +364,7 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
 #qpop-hue-canvas { width: 100%; height: 18px; border-radius: 999px; cursor: ew-resize; border: 1px solid var(--border); }
 
 .qpop-layer-actions {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
   padding: 8px 10px; border-bottom: 1px solid var(--border);
 }
 .qpop-layer-actions button {
@@ -695,6 +709,31 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
 }
 .layer-row.active { border-color: var(--accent); background: rgba(99,102,241,0.16); }
 .layer-row.is-clipped { margin-left: 14px; border-left: 3px solid var(--accent-2); }
+.layer-row.dragging { opacity: 0.45; }
+.layer-row.drag-over { outline: 2px dashed var(--accent-2); }
+.layer-drag-handle {
+  cursor: grab;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 4px 2px;
+  line-height: 1;
+  touch-action: none;
+  flex-shrink: 0;
+}
+.layer-drag-handle:active { cursor: grabbing; color: #fff; }
+.layer-move-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.layer-move-btns button {
+  width: 22px; height: 17px; border-radius: 3px;
+  background: var(--bg-panel); border: 1px solid var(--border);
+  font-size: 9px; line-height: 1; color: var(--text-muted);
+  display: flex; align-items: center; justify-content: center;
+}
+.layer-move-btns button:hover:not(:disabled) { background: var(--bg-hover); color: #fff; }
 .layer-thumb {
   width: 40px; height: 40px; border-radius: 4px;
   background-image: linear-gradient(45deg, #2a2d3a 25%, transparent 25%), linear-gradient(-45deg, #2a2d3a 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #2a2d3a 75%), linear-gradient(-45deg, transparent 75%, #2a2d3a 75%);
@@ -846,7 +885,8 @@ button:disabled { opacity: 0.35; cursor: not-allowed; }
     padding: 5px 8px;
     gap: 5px;
   }
-  .topbar-left, .topbar-right { gap: 2px; }
+  .topbar-left, .topbar-right { gap: 3px; }
+  .icon-btn.history-btn { min-width: 42px; height: 36px; padding: 0 9px; }
   .divider-v { margin: 0 2px; height: 18px; }
   .topbar-center {
     order: 3;

@@ -26,11 +26,12 @@
     radialCount: 6,
     showGrid: false,
     viewFlipped: false,
+    viewRotDeg: 0,
 
     // Sub-tool options
-    fillTolerance: 32,
+    fillTolerance: 18,
     fillExpand: 1,
-    fillReferAll: true,
+    fillReferMode: 'all', // 'all' | 'above' | 'active'
     smudgeStrength: 0.65,
     lassoMode: 'lasso', // lasso | rect
     shapeType: 'bubble', // line | rect | circle | star | bubble
@@ -196,14 +197,38 @@
     state.zoom = Math.max(0.1, Math.min(2.5, Math.min(scaleX, scaleY)));
     state.panX = (rect.width - layerManager.width * state.zoom) / 2;
     state.panY = padTop + (availH - layerManager.height * state.zoom) / 2;
+    state.viewRotDeg = 0;
+    syncRotateUI();
+    applyViewportTransform();
+  }
+
+  function syncRotateUI() {
+    const deg = Math.round(((state.viewRotDeg % 360) + 540) % 360 - 180);
+    const lbl = document.getElementById('lbl-rot');
+    const val = document.getElementById('val-view-rot');
+    const inp = document.getElementById('inp-view-rot');
+    const btn = document.getElementById('btn-rotate-view');
+    if (lbl) lbl.textContent = deg + '°';
+    if (val) val.textContent = deg + '°';
+    if (inp) inp.value = deg;
+    if (btn) btn.classList.toggle('active', Math.abs(deg) > 0);
+  }
+
+  function setViewRotation(deg) {
+    state.viewRotDeg = ((deg % 360) + 540) % 360 - 180;
+    syncRotateUI();
     applyViewportTransform();
   }
 
   function applyViewportTransform() {
-    const flip = state.viewFlipped
-      ? `translate(${state.panX + layerManager.width * state.zoom}px, ${state.panY}px) scale(${-state.zoom}, ${state.zoom})`
-      : `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
-    stageEl.style.transform = flip;
+    const w = layerManager.width;
+    const h = layerManager.height;
+    const cx = (w * state.zoom) / 2;
+    const cy = (h * state.zoom) / 2;
+    const sx = state.viewFlipped ? -state.zoom : state.zoom;
+    const sy = state.zoom;
+    stageEl.style.transform =
+      `translate(${state.panX + cx}px, ${state.panY + cy}px) rotate(${state.viewRotDeg}deg) scale(${sx}, ${sy}) translate(${-w / 2}px, ${-h / 2}px)`;
     document.getElementById('lbl-zoom').textContent = Math.round(state.zoom * 100) + '%';
   }
 
@@ -211,12 +236,22 @@
     const rect = viewportEl.getBoundingClientRect();
     const vx = clientX - rect.left;
     const vy = clientY - rect.top;
-    let cx = (vx - state.panX) / state.zoom;
-    const cy = (vy - state.panY) / state.zoom;
-    if (state.viewFlipped) {
-      cx = layerManager.width - cx;
-    }
-    return { x: cx, y: cy };
+    const w = layerManager.width;
+    const h = layerManager.height;
+    const centerX = state.panX + (w * state.zoom) / 2;
+    const centerY = state.panY + (h * state.zoom) / 2;
+    const dx = vx - centerX;
+    const dy = vy - centerY;
+    const rad = (-state.viewRotDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const ux = dx * cos - dy * sin;
+    const uy = dx * sin + dy * cos;
+    const sx = state.viewFlipped ? -state.zoom : state.zoom;
+    return {
+      x: w / 2 + ux / sx,
+      y: h / 2 + uy / state.zoom
+    };
   }
 
   // --- OVERLAY RENDERING (SYMMETRY, GRID, MARCHING ANTS, SHAPE/TRANSFORM) ---
@@ -604,11 +639,13 @@
     }
   }
 
-  // Viewport Pointer Events (with 2-finger pinch-zoom & pan for mobile/tablet)
+  // Viewport Pointer Events (with 2-finger pinch-zoom, pan, twist rotation & tap Undo/Redo)
   let spaceHeld = false;
   let altHeld = false;
+  let rotateHeld = false;
   const activeTouches = new Map();
   let pinchState = null;
+  let touchTapCandidate = null;
 
   function getPinchMetrics() {
     const pts = Array.from(activeTouches.values());
@@ -616,6 +653,7 @@
     const dy = pts[1].y - pts[0].y;
     return {
       dist: Math.max(10, Math.hypot(dx, dy)),
+      angle: Math.atan2(dy, dx),
       midX: (pts[0].x + pts[1].x) / 2,
       midY: (pts[0].y + pts[1].y) / 2
     };
@@ -633,6 +671,7 @@
     }
     pointer.active = false;
     pointer.isPanning = false;
+    pointer.isRotating = false;
     pointer.lassoPts = [];
     pointer.shapePreview = null;
     pointer.smudgeBuf = null;
@@ -654,15 +693,38 @@
         const rect = viewportEl.getBoundingClientRect();
         pinchState = {
           dist: m.dist,
+          angle: m.angle,
           midX: m.midX - rect.left,
           midY: m.midY - rect.top,
           zoom: state.zoom,
-          panX: state.panX,
-          panY: state.panY
+          rotDeg: state.viewRotDeg,
+          panCx: state.panX + (layerManager.width * state.zoom) / 2,
+          panCy: state.panY + (layerManager.height * state.zoom) / 2,
+          moved: false
         };
+        touchTapCandidate = { count: 2, startTime: performance.now(), moved: false };
         return;
       }
-      if (activeTouches.size > 2) return;
+      if (activeTouches.size === 3) {
+        cancelInProgressTool();
+        touchTapCandidate = { count: 3, startTime: performance.now(), moved: false };
+        return;
+      }
+      if (activeTouches.size > 3) return;
+    }
+
+    if (rotateHeld) {
+      pointer.active = true;
+      pointer.isRotating = true;
+      const rect = viewportEl.getBoundingClientRect();
+      const panCx = state.panX + (layerManager.width * state.zoom) / 2;
+      const panCy = state.panY + (layerManager.height * state.zoom) / 2;
+      pointer.rotStart = {
+        startAngle: Math.atan2((e.clientY - rect.top) - panCy, (e.clientX - rect.left) - panCx),
+        baseDeg: state.viewRotDeg
+      };
+      viewportEl.setPointerCapture(e.pointerId);
+      return;
     }
 
     if (e.button === 1 || spaceHeld || state.tool === 'hand') {
@@ -695,7 +757,7 @@
       const ok = Tools.floodFill(layerManager, layerManager.activeLayer, pt.x, pt.y, state.color, {
         tolerance: state.fillTolerance,
         expand: state.fillExpand,
-        referAll: state.fillReferAll,
+        referMode: state.fillReferMode,
         opacity: state.opacity,
         selectionMask: state.selectionMask
       });
@@ -744,17 +806,44 @@
         const rect = viewportEl.getBoundingClientRect();
         const curMidX = m.midX - rect.left;
         const curMidY = m.midY - rect.top;
+        if (Math.hypot(curMidX - pinchState.midX, curMidY - pinchState.midY) > 6 || Math.abs(m.dist - pinchState.dist) > 8) {
+          pinchState.moved = true;
+          if (touchTapCandidate) touchTapCandidate.moved = true;
+        }
         const newZoom = Math.max(0.1, Math.min(12, pinchState.zoom * (m.dist / pinchState.dist)));
         const ratio = newZoom / pinchState.zoom;
+        let dAng = m.angle - pinchState.angle;
+        if (dAng > Math.PI) dAng -= Math.PI * 2;
+        if (dAng < -Math.PI) dAng += Math.PI * 2;
+        const dDeg = (dAng * 180) / Math.PI;
+        state.viewRotDeg = ((pinchState.rotDeg + dDeg + 540) % 360) - 180;
+        syncRotateUI();
+
+        const ox = (pinchState.panCx - pinchState.midX) * ratio;
+        const oy = (pinchState.panCy - pinchState.midY) * ratio;
+        const cos = Math.cos(dAng);
+        const sin = Math.sin(dAng);
+        const newPanCx = curMidX + (ox * cos - oy * sin);
+        const newPanCy = curMidY + (ox * sin + oy * cos);
         state.zoom = newZoom;
-        state.panX = curMidX - (pinchState.midX - pinchState.panX) * ratio;
-        state.panY = curMidY - (pinchState.midY - pinchState.panY) * ratio;
+        state.panX = newPanCx - (layerManager.width * newZoom) / 2;
+        state.panY = newPanCy - (layerManager.height * newZoom) / 2;
         applyViewportTransform();
         return;
       }
     }
     if (e.pointerType !== 'touch') updateBrushCursor(e.clientX, e.clientY);
     if (pinchState || !pointer.active) return;
+
+    if (pointer.isRotating && pointer.rotStart) {
+      const rect = viewportEl.getBoundingClientRect();
+      const panCx = state.panX + (layerManager.width * state.zoom) / 2;
+      const panCy = state.panY + (layerManager.height * state.zoom) / 2;
+      const curAng = Math.atan2((e.clientY - rect.top) - panCy, (e.clientX - rect.left) - panCx);
+      let dDeg = ((curAng - pointer.rotStart.startAngle) * 180) / Math.PI;
+      setViewRotation(pointer.rotStart.baseDeg + dDeg);
+      return;
+    }
 
     if (pointer.isPanning) {
       state.panX = pointer.panStart.px + (e.clientX - pointer.panStart.x);
@@ -801,6 +890,13 @@
   function handlePointerEnd(e) {
     if (e.pointerType === 'touch') {
       activeTouches.delete(e.pointerId);
+      if (activeTouches.size === 0 && touchTapCandidate && !touchTapCandidate.moved && (performance.now() - touchTapCandidate.startTime) < 320) {
+        if (touchTapCandidate.count === 2) undo();
+        else if (touchTapCandidate.count === 3) redo();
+        touchTapCandidate = null;
+      } else if (activeTouches.size === 0) {
+        touchTapCandidate = null;
+      }
       if (pinchState) {
         if (activeTouches.size < 2) pinchState = null;
         return;
@@ -809,6 +905,12 @@
     if (!pointer.active) return;
     pointer.active = false;
     loupeEl.classList.add('hidden');
+
+    if (pointer.isRotating) {
+      pointer.isRotating = false;
+      pointer.rotStart = null;
+      return;
+    }
 
     if (pointer.isPanning) {
       pointer.isPanning = false;
@@ -902,9 +1004,13 @@
     const rect = viewportEl.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
-    state.panX = mx - (mx - state.panX) * (newZoom / state.zoom);
-    state.panY = my - (my - state.panY) * (newZoom / state.zoom);
+    const oldPanCx = state.panX + (layerManager.width * state.zoom) / 2;
+    const oldPanCy = state.panY + (layerManager.height * state.zoom) / 2;
+    const newPanCx = mx - (mx - oldPanCx) * (newZoom / state.zoom);
+    const newPanCy = my - (my - oldPanCy) * (newZoom / state.zoom);
     state.zoom = newZoom;
+    state.panX = newPanCx - (layerManager.width * newZoom) / 2;
+    state.panY = newPanCy - (layerManager.height * newZoom) / 2;
     applyViewportTransform();
     updateBrushCursor(e.clientX, e.clientY);
   }, { passive: false });
@@ -1109,11 +1215,17 @@
       bar.innerHTML = `
         <label>Toleransi <input id="ctx-tol" type="range" min="0" max="100" value="${state.fillTolerance}"> <span id="ctx-tol-v">${state.fillTolerance}</span></label>
         <label>Ekspansi <input id="ctx-exp" type="range" min="0" max="3" value="${state.fillExpand}"> <span id="ctx-exp-v">${state.fillExpand}px</span></label>
-        <button id="ctx-refall" class="ctx-pill ${state.fillReferAll ? 'active' : ''}">Refer Semua Layer</button>
+        <label>Refer:
+          <select id="ctx-refer-mode">
+            <option value="all" ${state.fillReferMode === 'all' ? 'selected' : ''}>Semua Layer</option>
+            <option value="above" ${state.fillReferMode === 'above' ? 'selected' : ''}>Layer Aktif + Atas</option>
+            <option value="active" ${state.fillReferMode === 'active' ? 'selected' : ''}>Layer Aktif Saja</option>
+          </select>
+        </label>
       `;
       bar.querySelector('#ctx-tol').oninput = e => { state.fillTolerance = +e.target.value; bar.querySelector('#ctx-tol-v').textContent = state.fillTolerance; };
       bar.querySelector('#ctx-exp').oninput = e => { state.fillExpand = +e.target.value; bar.querySelector('#ctx-exp-v').textContent = state.fillExpand + 'px'; };
-      bar.querySelector('#ctx-refall').onclick = e => { state.fillReferAll = !state.fillReferAll; e.target.classList.toggle('active', state.fillReferAll); };
+      bar.querySelector('#ctx-refer-mode').onchange = e => { state.fillReferMode = e.target.value; };
     } else if (state.tool === 'smudge') {
       bar.classList.remove('hidden');
       bar.innerHTML = `<label>Kekuatan Smudge <input id="ctx-smudge" type="range" min="10" max="100" value="${Math.round(state.smudgeStrength * 100)}"> <span>${Math.round(state.smudgeStrength * 100)}%</span></label>`;
@@ -1545,6 +1657,58 @@
     tCtx.drawImage(layer.cacheCanvas, 0, 0, thumb.width, thumb.height);
   }
 
+  function moveLayerIndex(fromIdx, toIdx) {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= layerManager.layers.length || toIdx >= layerManager.layers.length) return false;
+    pushUndo();
+    const activeRef = layerManager.activeLayer;
+    const [moved] = layerManager.layers.splice(fromIdx, 1);
+    layerManager.layers.splice(toIdx, 0, moved);
+    layerManager.activeIndex = Math.max(0, layerManager.layers.indexOf(activeRef));
+    if (layerManager.layers[0]) layerManager.layers[0].clipped = false;
+    refreshLayerUI();
+    needsRender = true;
+    return true;
+  }
+
+  function bindLayerDragHandle(handle, row, fromIdx) {
+    handle.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      row.classList.add('dragging');
+      let targetIdx = fromIdx;
+
+      const onMove = ev => {
+        const list = row.parentElement;
+        if (!list) return;
+        const rows = Array.from(list.querySelectorAll('.layer-row[data-idx]'));
+        rows.forEach(r => r.classList.remove('drag-over'));
+        for (const r of rows) {
+          const rect = r.getBoundingClientRect();
+          if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+            r.classList.add('drag-over');
+            targetIdx = +r.dataset.idx;
+            break;
+          }
+        }
+      };
+
+      const onUp = () => {
+        row.classList.remove('dragging');
+        const list = row.parentElement;
+        if (list) list.querySelectorAll('.layer-row').forEach(r => r.classList.remove('drag-over'));
+        handle.removeEventListener('pointermove', onMove);
+        handle.removeEventListener('pointerup', onUp);
+        handle.removeEventListener('pointercancel', onUp);
+        if (targetIdx !== fromIdx) moveLayerIndex(fromIdx, targetIdx);
+      };
+
+      handle.addEventListener('pointermove', onMove);
+      handle.addEventListener('pointerup', onUp);
+      handle.addEventListener('pointercancel', onUp);
+    });
+  }
+
   function refreshLayerUI() {
     const list = document.getElementById('layer-list');
     list.innerHTML = '';
@@ -1556,6 +1720,12 @@
       const row = document.createElement('div');
       row.className = 'layer-row' + (i === layerManager.activeIndex ? ' active' : '') + (l.clipped ? ' is-clipped' : '');
       row.dataset.idx = i;
+
+      const drag = document.createElement('span');
+      drag.className = 'layer-drag-handle';
+      drag.textContent = '⋮⋮';
+      drag.title = 'Seret untuk pindah posisi layer';
+      bindLayerDragHandle(drag, row, i);
 
       const thumb = document.createElement('canvas');
       thumb.className = 'layer-thumb';
@@ -1572,6 +1742,21 @@
       if (l.animMode === 'off') tags.push('Statis');
       if (l.blendMode !== 'source-over') tags.push(l.blendMode);
       meta.innerHTML = `<div class="layer-name">${l.name}</div><div class="layer-badges">${Math.round(l.opacity * 100)}% ${tags.length ? '• ' + tags.join(', ') : ''}</div>`;
+
+      const moveBox = document.createElement('div');
+      moveBox.className = 'layer-move-btns';
+      const upBtn = document.createElement('button');
+      upBtn.textContent = '▲';
+      upBtn.title = 'Pindah ke Atas';
+      upBtn.disabled = i === layerManager.layers.length - 1;
+      upBtn.onclick = e => { e.stopPropagation(); moveLayerIndex(i, i + 1); };
+      const dnBtn = document.createElement('button');
+      dnBtn.textContent = '▼';
+      dnBtn.title = 'Pindah ke Bawah';
+      dnBtn.disabled = i === 0;
+      dnBtn.onclick = e => { e.stopPropagation(); moveLayerIndex(i, i - 1); };
+      moveBox.appendChild(upBtn);
+      moveBox.appendChild(dnBtn);
 
       const vis = document.createElement('button');
       vis.className = 'layer-vis-btn' + (l.visible ? '' : ' is-hidden');
@@ -1592,8 +1777,10 @@
         refreshLayerUI();
       };
 
+      row.appendChild(drag);
       row.appendChild(thumb);
       row.appendChild(meta);
+      row.appendChild(moveBox);
       row.appendChild(vis);
       list.appendChild(row);
     }
@@ -1618,6 +1805,13 @@
       const l = layerManager.layers[i];
       const row = document.createElement('div');
       row.className = 'layer-row' + (i === layerManager.activeIndex ? ' active' : '') + (l.clipped ? ' is-clipped' : '');
+      row.dataset.idx = i;
+
+      const drag = document.createElement('span');
+      drag.className = 'layer-drag-handle';
+      drag.textContent = '⋮⋮';
+      bindLayerDragHandle(drag, row, i);
+
       const thumb = document.createElement('canvas');
       thumb.className = 'layer-thumb';
       thumb.width = 32; thumb.height = 32;
@@ -1627,6 +1821,19 @@
       const meta = document.createElement('div');
       meta.className = 'layer-meta';
       meta.innerHTML = `<div class="layer-name">${l.name}</div><div class="layer-badges">${Math.round(l.opacity * 100)}%</div>`;
+
+      const moveBox = document.createElement('div');
+      moveBox.className = 'layer-move-btns';
+      const upBtn = document.createElement('button');
+      upBtn.textContent = '▲';
+      upBtn.disabled = i === layerManager.layers.length - 1;
+      upBtn.onclick = e => { e.stopPropagation(); moveLayerIndex(i, i + 1); };
+      const dnBtn = document.createElement('button');
+      dnBtn.textContent = '▼';
+      dnBtn.disabled = i === 0;
+      dnBtn.onclick = e => { e.stopPropagation(); moveLayerIndex(i, i - 1); };
+      moveBox.appendChild(upBtn);
+      moveBox.appendChild(dnBtn);
 
       const vis = document.createElement('button');
       vis.className = 'layer-vis-btn' + (l.visible ? '' : ' is-hidden');
@@ -1642,8 +1849,10 @@
         layerManager.activeIndex = i;
         refreshLayerUI();
       };
+      row.appendChild(drag);
       row.appendChild(thumb);
       row.appendChild(meta);
+      row.appendChild(moveBox);
       row.appendChild(vis);
       qlist.appendChild(row);
     }
@@ -1651,6 +1860,8 @@
 
   document.getElementById('qpop-layer-add').onclick = () => document.getElementById('btn-layer-add').click();
   document.getElementById('qpop-layer-dup').onclick = () => document.getElementById('btn-layer-dup').click();
+  document.getElementById('qpop-layer-up').onclick = () => document.getElementById('btn-layer-up').click();
+  document.getElementById('qpop-layer-down').onclick = () => document.getElementById('btn-layer-down').click();
   document.getElementById('qpop-layer-merge').onclick = () => document.getElementById('btn-layer-merge').click();
   document.getElementById('qpop-layer-del').onclick = () => document.getElementById('btn-layer-del').click();
 
@@ -1933,6 +2144,21 @@
     document.getElementById('btn-flip-view').classList.toggle('active', state.viewFlipped);
     applyViewportTransform();
   };
+  document.getElementById('btn-rotate-view').onclick = e => {
+    e.stopPropagation();
+    const pop = document.getElementById('pop-rotate');
+    const wasHidden = pop.classList.contains('hidden');
+    closePopovers();
+    if (wasHidden) pop.classList.remove('hidden');
+  };
+  document.getElementById('inp-view-rot').oninput = e => setViewRotation(+e.target.value);
+  document.querySelectorAll('#pop-rotate [data-rot]').forEach(btn => {
+    btn.onclick = () => {
+      const val = +btn.dataset.rot;
+      if (val === 0) setViewRotation(0);
+      else setViewRotation(state.viewRotDeg + val);
+    };
+  });
   document.getElementById('btn-reset-view').onclick = fitCanvasToViewport;
   document.getElementById('btn-undo').onclick = undo;
   document.getElementById('btn-redo').onclick = redo;
@@ -2142,6 +2368,7 @@
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
     if (e.code === 'Space') { spaceHeld = true; viewportEl.style.cursor = 'grab'; e.preventDefault(); }
     if (e.key === 'Alt') { altHeld = true; }
+    if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) { rotateHeld = true; viewportEl.style.cursor = 'alias'; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) redo(); else undo();
@@ -2169,6 +2396,7 @@
   window.addEventListener('keyup', e => {
     if (e.code === 'Space') { spaceHeld = false; viewportEl.style.cursor = state.tool === 'hand' ? 'grab' : 'crosshair'; }
     if (e.key === 'Alt') { altHeld = false; }
+    if (e.key.toLowerCase() === 'r') { rotateHeld = false; viewportEl.style.cursor = state.tool === 'hand' ? 'grab' : 'crosshair'; }
   });
 
   window.addEventListener('resize', fitCanvasToViewport);
