@@ -97,7 +97,7 @@
       copy.alphaLock = src.alphaLock;
       copy.animMode = src.animMode;
       copy.baseCanvas.getContext('2d').drawImage(src.baseCanvas, 0, 0);
-      copy.strokes = JSON.parse(JSON.stringify(src.strokes));
+      copy.strokes = src.strokes.slice();
       this.layers.splice(this.activeIndex + 1, 0, copy);
       this.activeIndex++;
       return copy;

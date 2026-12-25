@@ -194,6 +194,7 @@
 
       lastAutosaveAt = record.savedAt || null;
       await layerManager.deserialize(record.project);
+      clearHistory();
       if (record.meta && record.meta.anim) {
         const a = record.meta.anim;
         if (typeof a.style === 'string') state.anim.style = a.style;
@@ -228,63 +229,277 @@
     setTimeout(() => el.remove(), 2600);
   }
 
-  // --- HISTORY SNAPSHOTS ---
-  function captureSnapshot() {
+  // --- HISTORY SNAPSHOTS (LIGHTWEIGHT: DELTA STROKES + COPY-ON-WRITE LAYERS) ---
+  function disposeCanvas(c) {
+    if (!c) return;
+    c.width = 0;
+    c.height = 0;
+  }
+
+  function cloneCanvasPixels(src) {
+    const c = document.createElement('canvas');
+    c.width = src.width;
+    c.height = src.height;
+    c.getContext('2d').drawImage(src, 0, 0);
+    return c;
+  }
+
+  function markBaseDirty(layer) {
+    if (!layer) return;
+    layer._baseRev = (layer._baseRev || 0) + 1;
+    layer._snapCanvas = null;
+    layer._snapRev = -1;
+  }
+
+  function getLayerBaseSnapshot(layer) {
+    const rev = layer._baseRev || 0;
+    if (
+      layer._snapCanvas &&
+      layer._snapRev === rev &&
+      layer._snapCanvas.width === layer.baseCanvas.width &&
+      layer._snapCanvas.height === layer.baseCanvas.height
+    ) {
+      return { canvas: layer._snapCanvas, rev };
+    }
+    const copy = cloneCanvasPixels(layer.baseCanvas);
+    layer._snapCanvas = copy;
+    layer._snapRev = rev;
+    return { canvas: copy, rev };
+  }
+
+  function captureLayerState(layer) {
+    const snap = getLayerBaseSnapshot(layer);
     return {
-      activeIndex: layerManager.activeIndex,
-      layers: layerManager.layers.map(l => {
-        const cloneBase = document.createElement('canvas');
-        cloneBase.width = layerManager.width;
-        cloneBase.height = layerManager.height;
-        cloneBase.getContext('2d').drawImage(l.baseCanvas, 0, 0);
-        return {
-          id: l.id,
-          name: l.name,
-          visible: l.visible,
-          opacity: l.opacity,
-          blendMode: l.blendMode,
-          clipped: l.clipped,
-          alphaLock: l.alphaLock,
-          animMode: l.animMode,
-          baseCanvas: cloneBase,
-          strokes: JSON.parse(JSON.stringify(l.strokes))
-        };
-      })
+      id: layer.id,
+      name: layer.name,
+      visible: layer.visible,
+      opacity: layer.opacity,
+      blendMode: layer.blendMode,
+      clipped: layer.clipped,
+      alphaLock: layer.alphaLock,
+      animMode: layer.animMode,
+      baseCanvas: snap.canvas,
+      baseRev: snap.rev,
+      strokes: layer.strokes.slice()
     };
   }
 
+  function collectReferencedCanvases() {
+    const refs = new Set();
+    const scan = (entry) => {
+      if (!entry) return;
+      if (entry.type === 'full') {
+        for (const l of entry.layers) {
+          if (l.baseCanvas) refs.add(l.baseCanvas);
+        }
+      } else if (entry.type === 'layer-base') {
+        if (entry.before && entry.before.baseCanvas) refs.add(entry.before.baseCanvas);
+        if (entry.after && entry.after.baseCanvas) refs.add(entry.after.baseCanvas);
+      }
+    };
+    for (const e of history.undo) scan(e);
+    for (const e of history.redo) scan(e);
+    for (const l of layerManager.layers) {
+      if (l._snapCanvas) refs.add(l._snapCanvas);
+    }
+    return refs;
+  }
+
+  function pruneDroppedCanvases(droppedEntries) {
+    if (!droppedEntries || !droppedEntries.length) return;
+    const refs = collectReferencedCanvases();
+    for (const entry of droppedEntries) {
+      if (!entry) continue;
+      if (entry.type === 'full') {
+        for (const l of entry.layers) {
+          if (l.baseCanvas && !refs.has(l.baseCanvas)) disposeCanvas(l.baseCanvas);
+        }
+      } else if (entry.type === 'layer-base') {
+        if (entry.before && entry.before.baseCanvas && !refs.has(entry.before.baseCanvas)) {
+          disposeCanvas(entry.before.baseCanvas);
+        }
+        if (entry.after && entry.after.baseCanvas && !refs.has(entry.after.baseCanvas)) {
+          disposeCanvas(entry.after.baseCanvas);
+        }
+      }
+    }
+  }
+
+  function pushHistoryEntry(entry) {
+    history.undo.push(entry);
+    const dropped = [];
+    if (history.undo.length > history.max) {
+      dropped.push(history.undo.shift());
+    }
+    if (history.redo.length > 0) {
+      dropped.push(...history.redo);
+      history.redo = [];
+    }
+    if (dropped.length) pruneDroppedCanvases(dropped);
+    updateHistoryButtons();
+  }
+
+  function clearHistory() {
+    const dropped = [...history.undo, ...history.redo];
+    history.undo = [];
+    history.redo = [];
+    for (const l of layerManager.layers) {
+      l._snapCanvas = null;
+      l._snapRev = -1;
+    }
+    if (dropped.length) pruneDroppedCanvases(dropped);
+    updateHistoryButtons();
+  }
+
+  function pushStrokeAddUndo(layer, layerIndex, addedStrokes) {
+    if (!layer || !addedStrokes || !addedStrokes.length) return;
+    pushHistoryEntry({
+      type: 'stroke-add',
+      layerId: layer.id,
+      layerIndex,
+      strokes: addedStrokes.slice()
+    });
+  }
+
+  function commitLayerUndo(layer, layerIndex, beforeState) {
+    if (!layer || !beforeState) return;
+    pushHistoryEntry({
+      type: 'layer-base',
+      layerId: layer.id,
+      layerIndex,
+      before: beforeState,
+      after: captureLayerState(layer)
+    });
+  }
+
+  function captureSnapshot() {
+    return {
+      type: 'full',
+      activeIndex: layerManager.activeIndex,
+      layers: layerManager.layers.map(captureLayerState)
+    };
+  }
+
+  function findLayerByEntry(entry) {
+    let idx = layerManager.layers.findIndex(l => l.id === entry.layerId);
+    if (idx === -1 && typeof entry.layerIndex === 'number' && layerManager.layers[entry.layerIndex]) {
+      idx = entry.layerIndex;
+    }
+    return idx >= 0 ? { layer: layerManager.layers[idx], index: idx } : null;
+  }
+
+  function applyLayerState(layer, item) {
+    layer.id = item.id;
+    layer.name = item.name;
+    layer.visible = item.visible;
+    layer.opacity = item.opacity;
+    layer.blendMode = item.blendMode;
+    layer.clipped = item.clipped;
+    layer.alphaLock = item.alphaLock;
+    layer.animMode = item.animMode;
+
+    const currentRev = layer._baseRev || 0;
+    const baseChanged = currentRev !== item.baseRev || layer._snapCanvas !== item.baseCanvas;
+    if (baseChanged) {
+      const bCtx = layer.baseCanvas.getContext('2d');
+      bCtx.clearRect(0, 0, layerManager.width, layerManager.height);
+      if (item.baseCanvas && item.baseCanvas.width > 0) {
+        bCtx.drawImage(item.baseCanvas, 0, 0);
+      }
+      layer._baseRev = item.baseRev;
+      layer._snapCanvas = item.baseCanvas;
+      layer._snapRev = item.baseRev;
+    }
+    layer.strokes = item.strokes.slice();
+    layerManager.invalidateLayer(layer);
+  }
+
   function restoreSnapshot(snap) {
+    const existingById = new Map();
+    for (const l of layerManager.layers) existingById.set(l.id, l);
+
     layerManager.layers = snap.layers.map(item => {
+      const existing = existingById.get(item.id);
+      if (existing) {
+        const sameBase = (existing._baseRev || 0) === item.baseRev && existing._snapCanvas === item.baseCanvas;
+        const sameStrokes =
+          existing.strokes.length === item.strokes.length &&
+          existing.strokes.every((s, idx) => s === item.strokes[idx]);
+        if (sameBase && sameStrokes) {
+          existing.name = item.name;
+          existing.visible = item.visible;
+          existing.opacity = item.opacity;
+          existing.blendMode = item.blendMode;
+          existing.clipped = item.clipped;
+          existing.alphaLock = item.alphaLock;
+          existing.animMode = item.animMode;
+          return existing;
+        }
+        applyLayerState(existing, item);
+        return existing;
+      }
+
       const l = layerManager.createLayer(item.name);
-      l.id = item.id;
-      l.visible = item.visible;
-      l.opacity = item.opacity;
-      l.blendMode = item.blendMode;
-      l.clipped = item.clipped;
-      l.alphaLock = item.alphaLock;
-      l.animMode = item.animMode;
-      l.baseCanvas.getContext('2d').drawImage(item.baseCanvas, 0, 0);
-      l.strokes = JSON.parse(JSON.stringify(item.strokes));
-      layerManager.invalidateLayer(l);
+      l._baseRev = -1;
+      applyLayerState(l, item);
       return l;
     });
+
     layerManager.activeIndex = Math.max(0, Math.min(snap.activeIndex, layerManager.layers.length - 1));
     refreshLayerUI();
     needsRender = true;
   }
 
   function pushUndo() {
-    history.undo.push(captureSnapshot());
-    if (history.undo.length > history.max) history.undo.shift();
-    history.redo = [];
-    updateHistoryButtons();
+    pushHistoryEntry(captureSnapshot());
+  }
+
+  function applyHistoryEntry(entry, direction) {
+    if (!entry) return;
+    if (entry.type === 'stroke-add') {
+      const found = findLayerByEntry(entry);
+      if (!found) return;
+      const { layer, index } = found;
+      if (direction === 'undo') {
+        const removeCount = entry.strokes.length;
+        layer.strokes.splice(Math.max(0, layer.strokes.length - removeCount), removeCount);
+      } else {
+        for (const s of entry.strokes) layer.strokes.push(s);
+      }
+      layerManager.invalidateLayer(layer);
+      layerManager.activeIndex = index;
+      refreshLayerThumb(index);
+      needsRender = true;
+      return;
+    }
+
+    if (entry.type === 'layer-base') {
+      const found = findLayerByEntry(entry);
+      if (!found) return;
+      const { layer, index } = found;
+      const targetState = direction === 'undo' ? entry.before : entry.after;
+      applyLayerState(layer, targetState);
+      layerManager.activeIndex = index;
+      refreshLayerThumb(index);
+      needsRender = true;
+      return;
+    }
+
+    // Full snapshot fallback (used for structural layer changes)
+    restoreSnapshot(entry);
   }
 
   function undo() {
     if (!history.undo.length) return;
-    history.redo.push(captureSnapshot());
-    const snap = history.undo.pop();
-    restoreSnapshot(snap);
+    const entry = history.undo.pop();
+    if (entry.type === 'full') {
+      const redoSnap = captureSnapshot();
+      redoSnap._pair = true;
+      history.redo.push(redoSnap);
+    } else {
+      history.redo.push(entry);
+    }
+    applyHistoryEntry(entry, 'undo');
     updateHistoryButtons();
     markDirty();
     toast('Undo');
@@ -292,9 +507,14 @@
 
   function redo() {
     if (!history.redo.length) return;
-    history.undo.push(captureSnapshot());
-    const snap = history.redo.pop();
-    restoreSnapshot(snap);
+    const entry = history.redo.pop();
+    if (entry.type === 'full') {
+      const undoSnap = captureSnapshot();
+      history.undo.push(undoSnap);
+    } else {
+      history.undo.push(entry);
+    }
+    applyHistoryEntry(entry, 'redo');
     updateHistoryButtons();
     markDirty();
     toast('Redo');
@@ -582,7 +802,6 @@
   }
 
   function beginStroke(pt, e) {
-    pushUndo();
     const isEraser = state.tool === 'eraser';
     const bSet = getActiveBrushSettings();
     const pressure = (e.pointerType === 'pen' && e.pressure > 0) ? e.pressure : 0.65;
@@ -665,9 +884,11 @@
   function endStroke() {
     if (!pointer.liveStrokes) return;
     const layer = layerManager.activeLayer;
+    const layerIdx = layerManager.activeIndex;
 
     // If selection mask exists, bake masked stroke into baseCanvas so selection clips cleanly
     if (state.selectionMask) {
+      const beforeState = captureLayerState(layer);
       const tmp = document.createElement('canvas');
       tmp.width = layerManager.width;
       tmp.height = layerManager.height;
@@ -699,29 +920,35 @@
         bCtx.drawImage(tmp, 0, 0);
       }
       bCtx.restore();
+      disposeCanvas(tmp);
+      markBaseDirty(layer);
+      commitLayerUndo(layer, layerIdx, beforeState);
     } else {
-      for (const s of pointer.liveStrokes) {
+      const added = pointer.liveStrokes.slice();
+      for (const s of added) {
         layer.strokes.push(s);
       }
+      pushStrokeAddUndo(layer, layerIdx, added);
     }
 
     pointer.liveStrokes = null;
     pointer.baseStroke = null;
     layerManager.invalidateLayer(layer);
-    refreshLayerThumb(layerManager.activeIndex);
+    refreshLayerThumb(layerIdx);
     needsRender = true;
     markDirty();
   }
 
   // Smudge Helper
   function beginSmudge(pt) {
-    pushUndo();
     const layer = layerManager.activeLayer;
+    pointer.smudgeUndo = { layer, index: layerManager.activeIndex, before: captureLayerState(layer) };
     layerManager.ensureStaticCache(layer);
     const bCtx = layer.baseCanvas.getContext('2d');
     bCtx.clearRect(0, 0, layerManager.width, layerManager.height);
     bCtx.drawImage(layer.cacheCanvas, 0, 0);
     layer.strokes = [];
+    markBaseDirty(layer);
     layerManager.invalidateLayer(layer);
 
     const r = Math.max(4, Math.round(state.size * 0.6));
@@ -808,11 +1035,16 @@
     if (pointer.liveStrokes) {
       pointer.liveStrokes = null;
       pointer.baseStroke = null;
-      if (history.undo.length > 0) {
-        history.undo.pop();
-        updateHistoryButtons();
-      }
       needsRender = true;
+    }
+    if (pointer.smudgeUndo) {
+      applyLayerState(pointer.smudgeUndo.layer, pointer.smudgeUndo.before);
+      refreshLayerThumb(pointer.smudgeUndo.index);
+      pointer.smudgeUndo = null;
+      needsRender = true;
+    }
+    if (pointer.smudgeBuf) {
+      disposeCanvas(pointer.smudgeBuf);
     }
     pointer.active = false;
     pointer.isPanning = false;
@@ -898,8 +1130,9 @@
     }
 
     if (state.tool === 'fill') {
-      pushUndo();
-      const ok = Tools.floodFill(layerManager, layerManager.activeLayer, pt.x, pt.y, state.color, {
+      const layer = layerManager.activeLayer;
+      const beforeState = captureLayerState(layer);
+      const ok = Tools.floodFill(layerManager, layer, pt.x, pt.y, state.color, {
         tolerance: state.fillTolerance,
         expand: state.fillExpand,
         referMode: state.fillReferMode,
@@ -907,6 +1140,8 @@
         selectionMask: state.selectionMask
       });
       if (ok) {
+        markBaseDirty(layer);
+        commitLayerUndo(layer, layerManager.activeIndex, beforeState);
         refreshLayerThumb(layerManager.activeIndex);
         needsRender = true;
         markDirty();
@@ -1086,12 +1321,12 @@
     if (state.tool === 'shape' && pointer.shapePreview) {
       const sp = pointer.shapePreview;
       if (Math.hypot(sp.x1 - sp.x0, sp.y1 - sp.y0) > 3) {
-        pushUndo();
         const layer = layerManager.activeLayer;
+        const layerIdx = layerManager.activeIndex;
         if (state.shapeFillMode === 'stroke') {
           const pts = Tools.buildShapePoints(state.shapeType, sp.x0, sp.y0, sp.x1, sp.y1);
           const bSet = getActiveBrushSettings();
-          layer.strokes.push({
+          const newStroke = {
             id: strokeSeqCounter++,
             brushId: state.brushId,
             isEraser: false,
@@ -1106,8 +1341,11 @@
             animTagged: state.anim.enabled,
             seed: Math.floor(Math.random() * 99999) + 1,
             points: pts
-          });
+          };
+          layer.strokes.push(newStroke);
+          pushStrokeAddUndo(layer, layerIdx, [newStroke]);
         } else {
+          const beforeState = captureLayerState(layer);
           const bCtx = layer.baseCanvas.getContext('2d');
           bCtx.save();
           bCtx.fillStyle = state.color;
@@ -1115,9 +1353,11 @@
           if (layer.alphaLock) bCtx.globalCompositeOperation = 'source-atop';
           drawFilledShape(bCtx, state.shapeType, sp.x0, sp.y0, sp.x1, sp.y1);
           bCtx.restore();
+          markBaseDirty(layer);
+          commitLayerUndo(layer, layerIdx, beforeState);
         }
         layerManager.invalidateLayer(layer);
-        refreshLayerThumb(layerManager.activeIndex);
+        refreshLayerThumb(layerIdx);
         needsRender = true;
         markDirty();
       }
@@ -1127,6 +1367,12 @@
     }
 
     if (state.tool === 'smudge') {
+      if (pointer.smudgeUndo) {
+        markBaseDirty(pointer.smudgeUndo.layer);
+        commitLayerUndo(pointer.smudgeUndo.layer, pointer.smudgeUndo.index, pointer.smudgeUndo.before);
+        pointer.smudgeUndo = null;
+      }
+      if (pointer.smudgeBuf) disposeCanvas(pointer.smudgeBuf);
       pointer.smudgeBuf = null;
       pointer.smudgeLast = null;
       refreshLayerThumb(layerManager.activeIndex);
@@ -1220,8 +1466,8 @@
 
   document.getElementById('sel-clear').onclick = () => {
     if (!state.selectionMask) return;
-    pushUndo();
     const layer = layerManager.activeLayer;
+    const beforeState = captureLayerState(layer);
     layerManager.ensureStaticCache(layer);
     const bCtx = layer.baseCanvas.getContext('2d');
     bCtx.clearRect(0, 0, layerManager.width, layerManager.height);
@@ -1232,6 +1478,8 @@
       if (state.selectionMask[i]) img.data[i * 4 + 3] = 0;
     }
     bCtx.putImageData(img, 0, 0);
+    markBaseDirty(layer);
+    commitLayerUndo(layer, layerManager.activeIndex, beforeState);
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
@@ -1240,8 +1488,8 @@
 
   document.getElementById('sel-fill').onclick = () => {
     if (!state.selectionMask) return;
-    pushUndo();
     const layer = layerManager.activeLayer;
+    const beforeState = captureLayerState(layer);
     const rgb = Brushes.hexToRgb(state.color);
     const tmp = document.createElement('canvas');
     tmp.width = layerManager.width; tmp.height = layerManager.height;
@@ -1260,6 +1508,9 @@
     if (layer.alphaLock) bCtx.globalCompositeOperation = 'source-atop';
     bCtx.drawImage(tmp, 0, 0);
     bCtx.restore();
+    disposeCanvas(tmp);
+    markBaseDirty(layer);
+    commitLayerUndo(layer, layerManager.activeIndex, beforeState);
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
@@ -1275,19 +1526,20 @@
     snap.height = layerManager.height;
     snap.getContext('2d').drawImage(layer.cacheCanvas, 0, 0);
 
-    const baseSnap = document.createElement('canvas');
-    baseSnap.width = layerManager.width;
-    baseSnap.height = layerManager.height;
-    baseSnap.getContext('2d').drawImage(layer.baseCanvas, 0, 0);
-    const strokesSnap = JSON.parse(JSON.stringify(layer.strokes));
+    const beforeState = captureLayerState(layer);
+    const baseSnap = beforeState.baseCanvas;
+    const strokesSnap = beforeState.strokes;
 
     // Temporarily clear layer while showing live transform overlay
-    pushUndo();
     layer.baseCanvas.getContext('2d').clearRect(0, 0, layerManager.width, layerManager.height);
     layer.strokes = [];
+    markBaseDirty(layer);
     layerManager.invalidateLayer(layer);
 
     state.transform = {
+      layer,
+      layerIndex: layerManager.activeIndex,
+      beforeState,
       snapshot: snap,
       baseSnapshot: baseSnap,
       strokesSnapshot: strokesSnap,
@@ -1313,8 +1565,9 @@
     if (!state.transform) return;
     const tr = state.transform;
     const w = layerManager.width, h = layerManager.height;
+    const layer = tr.layer || layerManager.activeLayer;
+    const layerIdx = typeof tr.layerIndex === 'number' ? tr.layerIndex : layerManager.activeIndex;
     if (apply) {
-      const layer = layerManager.activeLayer;
       const bCtx = layer.baseCanvas.getContext('2d');
       bCtx.save();
       bCtx.translate(w / 2 + tr.tx, h / 2 + tr.ty);
@@ -1332,13 +1585,17 @@
         })
       }));
 
+      markBaseDirty(layer);
+      commitLayerUndo(layer, layerIdx, tr.beforeState);
       layerManager.invalidateLayer(layer);
-      refreshLayerThumb(layerManager.activeIndex);
+      refreshLayerThumb(layerIdx);
       markDirty();
       toast('Transform diterapkan');
     } else {
-      undo();
+      applyLayerState(layer, tr.beforeState);
+      refreshLayerThumb(layerIdx);
     }
+    disposeCanvas(tr.snapshot);
     state.transform = null;
     document.getElementById('transform-actions').classList.add('hidden');
     needsRender = true;
@@ -2024,7 +2281,16 @@
   };
   document.getElementById('btn-layer-up').onclick = () => { if (layerManager.moveActive(1)) { refreshLayerUI(); needsRender = true; markDirty(); } };
   document.getElementById('btn-layer-down').onclick = () => { if (layerManager.moveActive(-1)) { refreshLayerUI(); needsRender = true; markDirty(); } };
-  document.getElementById('btn-layer-clear').onclick = () => { pushUndo(); layerManager.clearActive(); refreshLayerUI(); needsRender = true; markDirty(); };
+  document.getElementById('btn-layer-clear').onclick = () => {
+    const layer = layerManager.activeLayer;
+    const beforeState = captureLayerState(layer);
+    layerManager.clearActive();
+    markBaseDirty(layer);
+    commitLayerUndo(layer, layerManager.activeIndex, beforeState);
+    refreshLayerUI();
+    needsRender = true;
+    markDirty();
+  };
   document.getElementById('btn-layer-del').onclick = () => {
     if (layerManager.layers.length <= 1) return toast('Minimal 1 layer harus ada');
     pushUndo(); layerManager.deleteActive(); refreshLayerUI(); needsRender = true; markDirty();
@@ -2391,8 +2657,7 @@
     const bg = document.getElementById('new-bg').value;
     layerManager.resize(w, h, bg);
     layerManager.initDefault();
-    history.undo = []; history.redo = [];
-    updateHistoryButtons();
+    clearHistory();
     initCanvasBuffers();
     refreshLayerUI();
     document.getElementById('modal-canvas').classList.add('hidden');
@@ -2409,6 +2674,7 @@
       try {
         const data = JSON.parse(ev.target.result);
         await layerManager.deserialize(data);
+        clearHistory();
         renderBrushCategoryPills();
         renderBrushList();
         renderQuickBrushCats();
@@ -2430,8 +2696,11 @@
   document.getElementById('btn-filters').onclick = () => document.getElementById('modal-filters').classList.remove('hidden');
   document.querySelectorAll('.fx-btn').forEach(btn => {
     btn.onclick = () => {
-      pushUndo();
-      Filters.applyPreset(layerManager, layerManager.activeLayer, btn.dataset.fx);
+      const layer = layerManager.activeLayer;
+      const beforeState = captureLayerState(layer);
+      Filters.applyPreset(layerManager, layer, btn.dataset.fx);
+      markBaseDirty(layer);
+      commitLayerUndo(layer, layerManager.activeIndex, beforeState);
       refreshLayerThumb(layerManager.activeIndex);
       needsRender = true;
       markDirty();
@@ -2444,11 +2713,14 @@
     };
   });
   document.getElementById('btn-apply-hsb').onclick = () => {
-    pushUndo();
+    const layer = layerManager.activeLayer;
+    const beforeState = captureLayerState(layer);
     const b = +document.getElementById('inp-fx-bright').value;
     const c = +document.getElementById('inp-fx-contrast').value;
     const s = +document.getElementById('inp-fx-sat').value;
-    Filters.applyHSB(layerManager, layerManager.activeLayer, b, c, s);
+    Filters.applyHSB(layerManager, layer, b, c, s);
+    markBaseDirty(layer);
+    commitLayerUndo(layer, layerManager.activeIndex, beforeState);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
     markDirty();
@@ -2460,8 +2732,8 @@
   document.getElementById('btn-place-text').onclick = () => {
     const txt = document.getElementById('inp-text-content').value;
     if (!txt.trim()) return;
-    pushUndo();
     const layer = layerManager.activeLayer;
+    const beforeState = captureLayerState(layer);
     const ctx = layer.baseCanvas.getContext('2d');
     const size = +document.getElementById('inp-text-size').value || 48;
     const font = document.getElementById('inp-text-font').value;
@@ -2484,6 +2756,8 @@
       ctx.fillText(line, pos.x, y);
     });
     ctx.restore();
+    markBaseDirty(layer);
+    commitLayerUndo(layer, layerManager.activeIndex, beforeState);
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
@@ -2616,13 +2890,20 @@
   window.addEventListener('resize', fitCanvasToViewport);
 
   // --- MAIN ANIMATION & RENDER LOOP ---
+  function hasAnyAnimatedLayer() {
+    if (!state.anim.enabled) return false;
+    const layers = layerManager.layers;
+    for (let i = 0; i < layers.length; i++) {
+      if (Animator.shouldAnimateLayer(layers[i], state.anim)) return true;
+    }
+    return false;
+  }
+
   function tick(now) {
     const dt = (now - lastAnimTick) / 1000;
     lastAnimTick = now;
 
-    const anyLayerAnim = layerManager.layers.some(l => Animator.shouldAnimateLayer(l, state.anim));
-
-    if (anyLayerAnim && state.anim.playing) {
+    if (state.anim.playing && hasAnyAnimatedLayer()) {
       const prevFrame = state.anim.frameIndex;
       state.anim.time += dt;
       state.anim.frameIndex = Math.floor(state.anim.time * (state.anim.speed || 8));
