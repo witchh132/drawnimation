@@ -2,7 +2,7 @@
   'use strict';
 
   const STUDIO = (global.IbisStudio = global.IbisStudio || {});
-  const { Brushes, Animator, LayerManager, Filters, Tools, Export } = STUDIO;
+  const { Brushes, Animator, LayerManager, Filters, Tools, Export, Autosave } = STUDIO;
 
   // --- APP STATE ---
   const state = {
@@ -76,6 +76,148 @@
   let lastAnimTick = performance.now();
   let strokeSeqCounter = 1;
 
+  // --- AUTOSAVE ---
+  const AUTOSAVE_DEBOUNCE_MS = 1500;
+  let autosaveEnabled = Autosave ? Autosave.getEnabled() : false;
+  let autosaveTimer = null;
+  let autosaveDirty = false;
+  let autosaveInFlight = false;
+  let autosavePending = false;
+  let lastAutosaveAt = null;
+
+  function setAutosaveUI(mode, label, detailText) {
+    const btn = document.getElementById('btn-autosave');
+    const lbl = document.getElementById('lbl-autosave');
+    const st = document.getElementById('autosave-state-text');
+    const tm = document.getElementById('autosave-last-time');
+    if (!btn) return;
+    btn.classList.remove('is-saved', 'is-saving', 'is-error', 'is-off');
+    if (mode) btn.classList.add('is-' + mode);
+    if (lbl && label) lbl.textContent = label;
+    if (st && detailText) st.textContent = detailText;
+    if (tm && Autosave) tm.textContent = Autosave.formatTime(lastAutosaveAt);
+  }
+
+  function scheduleAutosave(delayMs = AUTOSAVE_DEBOUNCE_MS) {
+    if (!Autosave || !autosaveEnabled || !Autosave.isSupported()) return;
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      performAutosave(false);
+    }, delayMs);
+  }
+
+  function markDirty() {
+    autosaveDirty = true;
+    if (!Autosave || !autosaveEnabled || !Autosave.isSupported()) return;
+    setAutosaveUI('saving', 'Menyimpan...', 'Ada perubahan belum disimpan');
+    scheduleAutosave(AUTOSAVE_DEBOUNCE_MS);
+  }
+
+  async function performAutosave(force = false) {
+    if (!Autosave || !Autosave.isSupported()) {
+      setAutosaveUI('error', 'Tidak didukung', 'Browser tidak mendukung IndexedDB');
+      return false;
+    }
+    if (!autosaveEnabled && !force) return false;
+    if (typeof pointer !== 'undefined' && pointer.active && !force) {
+      scheduleAutosave(800);
+      return false;
+    }
+    if (autosaveInFlight) {
+      autosavePending = true;
+      return false;
+    }
+
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+
+    autosaveInFlight = true;
+    autosavePending = false;
+    autosaveDirty = false;
+    setAutosaveUI('saving', 'Menyimpan...', 'Menyimpan ke browser...');
+
+    try {
+      const data = layerManager.serialize();
+      const meta = {
+        anim: {
+          enabled: !!state.anim.enabled,
+          style: state.anim.style,
+          intensity: state.anim.intensity,
+          speed: state.anim.speed,
+          loopFrames: state.anim.loopFrames,
+          scope: state.anim.scope
+        }
+      };
+      const res = await Autosave.save(data, meta);
+      lastAutosaveAt = res.savedAt;
+      if (autosaveDirty || autosavePending) {
+        setAutosaveUI('saving', 'Menyimpan...', 'Menyimpan perubahan terbaru...');
+      } else {
+        setAutosaveUI('saved', 'Tersimpan', 'Semua perubahan tersimpan');
+      }
+      return true;
+    } catch (err) {
+      autosaveDirty = true;
+      setAutosaveUI('error', 'Gagal', 'Gagal menyimpan: ' + (err && err.message ? err.message : 'Penyimpanan penuh'));
+      return false;
+    } finally {
+      autosaveInFlight = false;
+      if (autosavePending || (autosaveDirty && autosaveEnabled)) {
+        autosavePending = false;
+        scheduleAutosave(600);
+      }
+    }
+  }
+
+  async function restoreFromAutosave() {
+    if (!Autosave || !Autosave.isSupported()) {
+      setAutosaveUI('error', 'No IDB', 'IndexedDB tidak tersedia');
+      return;
+    }
+    const chk = document.getElementById('chk-autosave');
+    if (chk) chk.checked = autosaveEnabled;
+
+    if (!autosaveEnabled) {
+      setAutosaveUI('off', 'Mati', 'Autosave dinonaktifkan');
+      return;
+    }
+
+    try {
+      const record = await Autosave.load();
+      if (!record || !record.project) {
+        setAutosaveUI('saved', 'Autosave', 'Siap menyimpan otomatis');
+        return;
+      }
+
+      lastAutosaveAt = record.savedAt || null;
+      await layerManager.deserialize(record.project);
+      if (record.meta && record.meta.anim) {
+        const a = record.meta.anim;
+        if (typeof a.style === 'string') state.anim.style = a.style;
+        if (typeof a.intensity === 'number') state.anim.intensity = a.intensity;
+        if (typeof a.speed === 'number') state.anim.speed = a.speed;
+        if (typeof a.loopFrames === 'number') state.anim.loopFrames = a.loopFrames;
+        if (typeof a.scope === 'string') state.anim.scope = a.scope;
+        if (typeof a.enabled === 'boolean') setAnimEnabled(a.enabled);
+        renderAnimStyles();
+      }
+      renderBrushCategoryPills();
+      renderBrushList();
+      renderQuickBrushCats();
+      renderQuickBrushGrid();
+      initCanvasBuffers();
+      refreshLayerUI();
+      needsRender = true;
+      setAutosaveUI('saved', 'Tersimpan', 'Proyek dipulihkan otomatis');
+      toast(`Proyek terakhir dipulihkan (${Autosave.formatTime(lastAutosaveAt)})`);
+    } catch (err) {
+      setAutosaveUI('error', 'Gagal muat', 'Gagal memulihkan autosave');
+    }
+  }
+
   // --- TOAST ---
   function toast(msg) {
     const box = document.getElementById('toast-container');
@@ -144,6 +286,7 @@
     const snap = history.undo.pop();
     restoreSnapshot(snap);
     updateHistoryButtons();
+    markDirty();
     toast('Undo');
   }
 
@@ -153,6 +296,7 @@
     const snap = history.redo.pop();
     restoreSnapshot(snap);
     updateHistoryButtons();
+    markDirty();
     toast('Redo');
   }
 
@@ -566,6 +710,7 @@
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
+    markDirty();
   }
 
   // Smudge Helper
@@ -764,6 +909,7 @@
       if (ok) {
         refreshLayerThumb(layerManager.activeIndex);
         needsRender = true;
+        markDirty();
       }
       return;
     }
@@ -973,6 +1119,7 @@
         layerManager.invalidateLayer(layer);
         refreshLayerThumb(layerManager.activeIndex);
         needsRender = true;
+        markDirty();
       }
       pointer.shapePreview = null;
       renderOverlay();
@@ -983,6 +1130,7 @@
       pointer.smudgeBuf = null;
       pointer.smudgeLast = null;
       refreshLayerThumb(layerManager.activeIndex);
+      markDirty();
       return;
     }
 
@@ -1087,6 +1235,7 @@
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
+    markDirty();
   };
 
   document.getElementById('sel-fill').onclick = () => {
@@ -1114,6 +1263,7 @@
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
+    markDirty();
   };
 
   // --- TRANSFORM TOOL ---
@@ -1184,6 +1334,7 @@
 
       layerManager.invalidateLayer(layer);
       refreshLayerThumb(layerManager.activeIndex);
+      markDirty();
       toast('Transform diterapkan');
     } else {
       undo();
@@ -1865,40 +2016,43 @@
   document.getElementById('qpop-layer-merge').onclick = () => document.getElementById('btn-layer-merge').click();
   document.getElementById('qpop-layer-del').onclick = () => document.getElementById('btn-layer-del').click();
 
-  document.getElementById('btn-layer-add').onclick = () => { pushUndo(); layerManager.addLayer(); refreshLayerUI(); needsRender = true; };
-  document.getElementById('btn-layer-dup').onclick = () => { pushUndo(); layerManager.duplicateActive(); refreshLayerUI(); needsRender = true; };
+  document.getElementById('btn-layer-add').onclick = () => { pushUndo(); layerManager.addLayer(); refreshLayerUI(); needsRender = true; markDirty(); };
+  document.getElementById('btn-layer-dup').onclick = () => { pushUndo(); layerManager.duplicateActive(); refreshLayerUI(); needsRender = true; markDirty(); };
   document.getElementById('btn-layer-merge').onclick = () => {
     if (layerManager.activeIndex === 0) return toast('Tidak ada layer di bawahnya');
-    pushUndo(); layerManager.mergeDown(); refreshLayerUI(); needsRender = true;
+    pushUndo(); layerManager.mergeDown(); refreshLayerUI(); needsRender = true; markDirty();
   };
-  document.getElementById('btn-layer-up').onclick = () => { if (layerManager.moveActive(1)) { refreshLayerUI(); needsRender = true; } };
-  document.getElementById('btn-layer-down').onclick = () => { if (layerManager.moveActive(-1)) { refreshLayerUI(); needsRender = true; } };
-  document.getElementById('btn-layer-clear').onclick = () => { pushUndo(); layerManager.clearActive(); refreshLayerUI(); needsRender = true; };
+  document.getElementById('btn-layer-up').onclick = () => { if (layerManager.moveActive(1)) { refreshLayerUI(); needsRender = true; markDirty(); } };
+  document.getElementById('btn-layer-down').onclick = () => { if (layerManager.moveActive(-1)) { refreshLayerUI(); needsRender = true; markDirty(); } };
+  document.getElementById('btn-layer-clear').onclick = () => { pushUndo(); layerManager.clearActive(); refreshLayerUI(); needsRender = true; markDirty(); };
   document.getElementById('btn-layer-del').onclick = () => {
     if (layerManager.layers.length <= 1) return toast('Minimal 1 layer harus ada');
-    pushUndo(); layerManager.deleteActive(); refreshLayerUI(); needsRender = true;
+    pushUndo(); layerManager.deleteActive(); refreshLayerUI(); needsRender = true; markDirty();
   };
 
-  document.getElementById('sel-blend-mode').onchange = e => { layerManager.activeLayer.blendMode = e.target.value; refreshLayerUI(); needsRender = true; };
+  document.getElementById('sel-blend-mode').onchange = e => { layerManager.activeLayer.blendMode = e.target.value; refreshLayerUI(); needsRender = true; markDirty(); };
   document.getElementById('inp-layer-op').oninput = e => {
     layerManager.activeLayer.opacity = +e.target.value / 100;
     document.getElementById('val-layer-op').textContent = e.target.value + '%';
     needsRender = true;
+    markDirty();
   };
   document.getElementById('btn-layer-clip').onclick = () => {
     if (layerManager.activeIndex === 0) return toast('Layer paling bawah tidak bisa di-clip');
     layerManager.activeLayer.clipped = !layerManager.activeLayer.clipped;
-    refreshLayerUI(); needsRender = true;
+    refreshLayerUI(); needsRender = true; markDirty();
   };
   document.getElementById('btn-layer-alpha').onclick = () => {
     layerManager.activeLayer.alphaLock = !layerManager.activeLayer.alphaLock;
     refreshLayerUI();
+    markDirty();
   };
   document.getElementById('sel-layer-anim').onchange = e => {
     layerManager.activeLayer.animMode = e.target.value;
     layerManager.invalidateLayer(layerManager.activeLayer);
     refreshLayerUI();
     needsRender = true;
+    markDirty();
   };
 
   // Import Reference Photo onto new layer
@@ -1918,6 +2072,7 @@
         layerManager.invalidateLayer(l);
         refreshLayerUI();
         needsRender = true;
+        markDirty();
         toast('Gambar berhasil diimpor ke layer baru');
       };
       img.src = ev.target.result;
@@ -2163,6 +2318,60 @@
   document.getElementById('btn-undo').onclick = undo;
   document.getElementById('btn-redo').onclick = redo;
 
+  // Autosave Popover Controls
+  document.getElementById('btn-autosave').onclick = e => {
+    e.stopPropagation();
+    const pop = document.getElementById('pop-autosave');
+    const wasHidden = pop.classList.contains('hidden');
+    closePopovers();
+    if (wasHidden) {
+      const tm = document.getElementById('autosave-last-time');
+      if (tm && Autosave) tm.textContent = Autosave.formatTime(lastAutosaveAt);
+      pop.classList.remove('hidden');
+    }
+  };
+  document.getElementById('chk-autosave').onchange = e => {
+    autosaveEnabled = e.target.checked;
+    if (Autosave) Autosave.setEnabled(autosaveEnabled);
+    if (autosaveEnabled) {
+      setAutosaveUI('saved', 'Autosave', 'Autosave diaktifkan');
+      if (autosaveDirty) scheduleAutosave(400);
+      toast('Autosave diaktifkan');
+    } else {
+      if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+      setAutosaveUI('off', 'Mati', 'Autosave dinonaktifkan');
+      toast('Autosave dimatikan');
+    }
+  };
+  document.getElementById('btn-autosave-now').onclick = async () => {
+    const ok = await performAutosave(true);
+    if (ok) toast('Proyek tersimpan ke browser');
+    else toast('Gagal menyimpan autosave');
+  };
+  document.getElementById('btn-autosave-clear').onclick = async () => {
+    if (!Autosave) return;
+    try {
+      if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+      await Autosave.clear();
+      lastAutosaveAt = null;
+      autosaveDirty = false;
+      setAutosaveUI(autosaveEnabled ? 'saved' : 'off', autosaveEnabled ? 'Autosave' : 'Mati', 'Data autosave dihapus');
+      toast('Data autosave dihapus');
+    } catch (err) {
+      toast('Gagal menghapus data autosave');
+    }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && autosaveEnabled && autosaveDirty) {
+      performAutosave(true);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (autosaveEnabled && autosaveDirty) {
+      performAutosave(true);
+    }
+  });
+
   // --- MODALS ---
   document.querySelectorAll('.modal-close').forEach(btn => {
     btn.onclick = () => document.getElementById(btn.dataset.close).classList.add('hidden');
@@ -2187,6 +2396,7 @@
     initCanvasBuffers();
     refreshLayerUI();
     document.getElementById('modal-canvas').classList.add('hidden');
+    markDirty();
     toast(`Kanvas baru ${w}×${h} siap!`);
   };
 
@@ -2206,6 +2416,7 @@
         initCanvasBuffers();
         refreshLayerUI();
         document.getElementById('modal-canvas').classList.add('hidden');
+        markDirty();
         toast('Proyek berhasil dibuka!');
       } catch (err) {
         toast('Gagal membaca file proyek');
@@ -2223,6 +2434,7 @@
       Filters.applyPreset(layerManager, layerManager.activeLayer, btn.dataset.fx);
       refreshLayerThumb(layerManager.activeIndex);
       needsRender = true;
+      markDirty();
       toast('Efek diterapkan ke layer aktif');
     };
   });
@@ -2239,6 +2451,7 @@
     Filters.applyHSB(layerManager, layerManager.activeLayer, b, c, s);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
+    markDirty();
     document.getElementById('modal-filters').classList.add('hidden');
     toast('Penyesuaian warna diterapkan');
   };
@@ -2274,6 +2487,7 @@
     layerManager.invalidateLayer(layer);
     refreshLayerThumb(layerManager.activeIndex);
     needsRender = true;
+    markDirty();
     document.getElementById('modal-text').classList.add('hidden');
   };
 
@@ -3242,6 +3456,7 @@
     refreshLayerUI();
     updateHistoryButtons();
     requestAnimationFrame(tick);
+    restoreFromAutosave();
   }
 
   bootstrap();

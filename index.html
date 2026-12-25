@@ -129,6 +129,29 @@
 
       <!-- RIGHT: VIEWPORT, TIMELAPSE, EXPORT -->
       <div class="topbar-right">
+        <div class="popover-anchor">
+          <button id="btn-autosave" class="icon-btn autosave-btn" title="Status & Pengaturan Autosave">
+            <span class="autosave-dot" id="autosave-dot"></span>
+            <span class="btn-label" id="lbl-autosave">Autosave</span>
+          </button>
+          <div id="pop-autosave" class="floating-popover floating-popover-right hidden">
+            <div class="pop-header">Autosave Otomatis</div>
+            <label class="switch-row">
+              <span>Aktifkan Autosave</span>
+              <input id="chk-autosave" type="checkbox" checked />
+            </label>
+            <div class="autosave-meta">
+              <div>Status: <strong id="autosave-state-text">Siap</strong></div>
+              <div>Terakhir: <span id="autosave-last-time">Belum ada simpanan</span></div>
+            </div>
+            <div class="autosave-actions">
+              <button id="btn-autosave-now" class="btn-primary">Simpan Sekarang</button>
+              <button id="btn-autosave-clear" class="btn-ghost danger-txt">Hapus Autosave</button>
+            </div>
+            <small class="pop-hint">Proyek otomatis disimpan di browser ini (IndexedDB) dan dipulihkan saat halaman dibuka lagi.</small>
+          </div>
+        </div>
+
         <div class="zoom-badge" id="btn-reset-view" title="Reset Zoom & Rotasi (Ctrl+0)">
           <span id="lbl-zoom">100%</span>
         </div>
@@ -984,6 +1007,7 @@
   <script defer src="js/filters.js"></script>
   <script defer src="js/tools.js"></script>
   <script defer src="js/export.js"></script>
+  <script defer src="js/autosave.js"></script>
   <script defer src="js/app.js"></script>
 </body>
 </html>
